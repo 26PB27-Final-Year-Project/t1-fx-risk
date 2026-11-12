@@ -342,7 +342,10 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
                 balances[(bucket["cash_pool_id"], bucket["currency"])], bucket["currency"],
             ))
         metrics = store.read(run_id, "metrics.json")
+        manifest = store.manifest(run_id)
+        source = store.read(run_id, 'fx_source_ledger.json') if 'fx_source_ledger.json' in manifest['files'] else None
         return {"run_id": run_id, "as_of": store.manifest(run_id)["decision_at"], "plan": plan,
+                'fx_source_ledger': source,
                 "remaining_budget": str(Decimal(metrics["budget_limit"])-Decimal(plan["budget_used_base"]))}
 
     @app.get("/api/v1/timing-models/{model_id}/health")

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from t1fx.domain import Bucket, Event, EventType, Outcome, Posting, Scenario, whole
+from t1fx.domain import Bucket, Event, EventType, OpeningCash, Outcome, Posting, Scenario, whole
 from t1fx.ledger import Ledger
 
 
@@ -29,6 +29,7 @@ class SimulationResult:
     outcomes: list[Outcome]
     bridge_costs: dict[Bucket, Decimal] = field(default_factory=dict)
     bridge_outstanding_minor: dict[Bucket, int] = field(default_factory=dict)
+    fx_source_ledger: Ledger | None = None
 
 
 def simulate(
@@ -44,6 +45,10 @@ def simulate(
     if any(type(amount) is not int or amount < 0 for amount in funding.values()):
         raise ValueError("Funding must be nonnegative integer minor units")
     ledger = Ledger(scenario.opening_cash)
+    source_buckets = {s.source_id: Bucket(cash_pool_id='FXSOURCE:'+s.source_id, currency=s.currency)
+                      for s in scenario.funding_sources}
+    source_ledger = Ledger(tuple(OpeningCash(bucket=source_buckets[s.source_id], amount_minor=s.capacity_minor)
+                                 for s in scenario.funding_sources))
     states = {trade.trade_id: TradeState() for trade in scenario.trades}
     trades = {trade.trade_id: trade for trade in scenario.trades}
     legs = {leg.fx_leg_id: leg for leg in scenario.fx_legs}
@@ -76,6 +81,10 @@ def simulate(
 
     for event in scenario.events:
         push(event.event_time, 0, "event", event, event.sequence, event.event_id)
+    for leg in scenario.fx_legs:
+        # Source commitments are prefunded. Booking spends that source balance;
+        # a missing target receipt leaves an outstanding FX claim, not a refund.
+        push(max(scenario.starts_at, leg.booked_at), -1, 'fx_source', leg)
     for trade in scenario.trades:
         attempt(trade.settlement_open_at, trade.bucket)
         push(trade.contractual_deadline_at, 3, "deadline", trade.trade_id)
@@ -124,7 +133,13 @@ def simulate(
                 * elapsed / scenario.costs.day_count
             )
         last_at = at
-        if kind == "event":
+        if kind == 'fx_source':
+            leg = payload
+            source_ledger.post(Posting(posting_id='fx-source:'+leg.fx_leg_id,
+                bucket=source_buckets[leg.funding_source_id], amount_minor=-leg.sell_amount_minor,
+                effective_at=at, available_at=max(at, leg.available_at),
+                kind='FX_SOURCE_DEBIT', source_ref=leg.fx_leg_id))
+        elif kind == "event":
             event = payload
             recorded.append(event)
             if event.event_type == EventType.FX_CREDITED:
@@ -196,6 +211,7 @@ def simulate(
                     outstanding[bucket] -= repayment
 
     ledger.assert_conserved()
+    source_ledger.assert_conserved()
 
     outcomes = []
     for trade in scenario.trades:
@@ -215,5 +231,5 @@ def simulate(
             currency=trade.bucket.currency,
         ))
     return SimulationResult(
-        scenario, end, ledger, recorded, states, outcomes, bridge_costs, outstanding,
+        scenario, end, ledger, recorded, states, outcomes, bridge_costs, outstanding, source_ledger,
     )

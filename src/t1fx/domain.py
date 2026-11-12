@@ -256,7 +256,7 @@ class Posting(Contract):
     amount_minor: Annotated[int, Field(strict=True)]
     effective_at: AwareDatetime
     available_at: AwareDatetime
-    kind: Literal["FX_CREDIT", "SETTLEMENT", "BRIDGE_DRAW", "BRIDGE_REPAYMENT"]
+    kind: Literal["FX_CREDIT", "FX_SOURCE_DEBIT", "SETTLEMENT", "BRIDGE_DRAW", "BRIDGE_REPAYMENT"]
     source_ref: str
 
     @model_validator(mode="after")

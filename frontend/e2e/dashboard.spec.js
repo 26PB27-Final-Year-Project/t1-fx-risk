@@ -3,7 +3,9 @@ import { test, expect } from '@playwright/test';
 test('trade inspection, funding job, reload recovery, scenarios, and model empty state', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto('/');
+  const fixtureRuns=await (await page.request.get('/api/v1/runs')).json();
+  const fixture=fixtureRuns.items.find(r=>r.scenario_id==='three-trades-v1');
+  await page.goto('/?run='+fixture.run_id);
   await expect(page.getByRole('heading', {name: 'Trade watchlist'})).toBeVisible();
   await page.getByText('How to read this page', {exact: true}).click();
   await expect(page.getByText('Failure probability assumes no extra reserve', {exact: false})).toBeVisible();
@@ -787,6 +789,8 @@ test('research study trains models, survives refresh and exports paired evidence
   await page.getByLabel('Study budgets (USD)',{exact:true}).fill('0');
   await page.getByLabel('Forecast seeds',{exact:true}).fill('42');
   await page.getByLabel('Timing draws',{exact:true}).fill('5');
+  await page.getByLabel('Forecast error (minutes)',{exact:true}).fill('-60,60');
+  await page.getByLabel('Replay cost multipliers',{exact:true}).fill('1,2');
   await page.getByRole('button',{name:'Run research study',exact:true}).click();
   await expect(section.getByRole('status')).toContainText('Study:');
   await page.reload();
@@ -796,6 +800,7 @@ test('research study trains models, survives refresh and exports paired evidence
   await expect(link).toBeVisible();
   const report=await (await page.request.get(await link.getAttribute('href'))).json();
   expect(report.model_evaluation[datasetId].risk_metrics).toBeTruthy();
+  expect(report.uncertainty).toHaveLength(20);
   expect(report.uncertainty[0].synthetic_episodes).toBe(1);
   expect(report.uncertainty[0].cost_saved.lower_95).toBeNull();
 });

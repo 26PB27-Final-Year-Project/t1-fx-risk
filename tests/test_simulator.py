@@ -159,3 +159,12 @@ def test_shared_pool_fixed_order_skips_unfunded_trade():
     assert result.outcomes[0].missed_contractual_deadline is False
     assert result.outcomes[1].missed_contractual_deadline is True
     assert result.outcomes[2].missed_contractual_deadline is True
+def test_fx_source_debits_are_conserved_and_do_not_change_target_cash():
+    from t1fx.fixtures import three_trade_scenario
+    from t1fx.simulator import simulate
+    scenario = three_trade_scenario()
+    result = simulate(scenario)
+    result.fx_source_ledger.assert_conserved()
+    assert sum(-p.amount_minor for p in result.fx_source_ledger.postings.values()) == sum(l.sell_amount_minor for l in scenario.fx_legs)
+    assert all(p.source_ref in {l.fx_leg_id for l in scenario.fx_legs} for p in result.fx_source_ledger.postings.values())
+    assert not any(p.kind == 'FX_SOURCE_DEBIT' for p in result.ledger.postings.values())

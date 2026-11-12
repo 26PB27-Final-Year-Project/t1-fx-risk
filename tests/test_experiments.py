@@ -72,3 +72,20 @@ def test_jpy_research_export_preserves_whole_yen(tmp_path):
         rows=list(csv.DictReader(stream))
     assert rows
     assert all(Decimal(r['payment_due']) == originals[r['trade_id']] for r in rows)
+def test_timing_error_and_cost_studies_keep_realized_receipts_fixed(tmp_path, dataset):
+    from decimal import Decimal
+    from t1fx.storage import RunStore
+    timing = train_timing(tmp_path, dataset)['timing_model_id']
+    original = (tmp_path/'timing_models'/f'{timing}.json').read_bytes()
+    result = run_experiment(tmp_path, [dataset], [0], timing_model_id=timing,
+        scenario_count=5, timing_bias_minutes=[-60,60], cost_multipliers=[1,2])
+    report = json.loads((Path(result['directory'])/'report.json').read_text())
+    assert len(report['comparisons']) == 20
+    assert len(report['uncertainty']) == 20
+    baseline = [r for r in report['comparisons'] if r['policy_id']=='fixed-0']
+    store = RunStore(tmp_path)
+    events = [store.read(r['run_id'], 'events.json') for r in baseline]
+    assert all(e == events[0] for e in events)
+    costs = {r['cost_multiplier']: Decimal(r['total_cost']) for r in baseline}
+    assert abs(costs[2]-2*costs[1]) < Decimal('1e-20')
+    assert (tmp_path/'timing_models'/f'{timing}.json').read_bytes() == original

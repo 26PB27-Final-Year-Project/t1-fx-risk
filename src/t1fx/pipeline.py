@@ -27,7 +27,12 @@ def _code_hash() -> str:
 def run_comparison(scenario: Scenario, budget_minor: int, store: RunStore, *,
                    timing_model_id: str | None = None, scenario_seed: int = 42,
                    scenario_count: int = 200, common_shock_weight: float = 0.5,
+                   timing_bias_minutes: int = 0,
                    fx_rate_snapshot: dict | None = None) -> dict:
+    if type(timing_bias_minutes) is not int or not -1440 <= timing_bias_minutes <= 1440:
+        raise ValueError('Timing bias must be integer minutes between -1440 and 1440')
+    if timing_bias_minutes and timing_model_id is None:
+        raise ValueError('Timing bias requires a saved timing model')
     # Deliberately stop the reference replay at decision time before constructing plans.
     reference = simulate(scenario, until=scenario.decision_at)
     snapshots = build_snapshots(reference, scenario.decision_at)
@@ -55,6 +60,10 @@ def run_comparison(scenario: Scenario, budget_minor: int, store: RunStore, *,
         from t1fx.timing import forecast_arrivals, load_model
 
         timing_model, _ = load_model(store.root, timing_model_id)
+        if timing_bias_minutes:
+            timing_model = timing_model.model_copy(update={'delays_seconds': {
+                route: tuple(None if delay is None else delay+timing_bias_minutes*60 for delay in delays)
+                for route, delays in timing_model.delays_seconds.items()}})
         targets = {}
         for snapshot in snapshots:
             if snapshot.remaining_obligation_minor and snapshot.horizon_at > scenario.decision_at:
@@ -64,6 +73,7 @@ def run_comparison(scenario: Scenario, budget_minor: int, store: RunStore, *,
             scenario_seed, scenario_count, common_shock_weight,
         )
         timing_forecasts["timing_model_id"] = timing_model_id
+        timing_forecasts['timing_bias_minutes'] = timing_bias_minutes
         problem = scenario_requirements(
             snapshots, visible_fx, credited_ids, scenario.decision_at, budget_minor,
             base_rates, draws, weights, base_currency=base_currency,
@@ -130,6 +140,12 @@ def run_comparison(scenario: Scenario, budget_minor: int, store: RunStore, *,
             "outcomes.json": [outcome.model_dump(mode="json") for outcome in result.outcomes],
             "metrics.json": metrics,
             "fx_rates.json": fx_rate_snapshot,
+            'fx_source_ledger.json': {
+                'assumption': 'Prefunded source commitments debited at booking; unresolved receipts remain claims, with no automatic refund.',
+                'opening': [{'bucket': b.model_dump(mode='json'), 'amount_minor': a} for b,a in result.fx_source_ledger.opening.items()],
+                'balances': [{'bucket': b.model_dump(mode='json'), 'amount_minor': a} for b,a in result.fx_source_ledger.balances.items()],
+                'postings': [p.model_dump(mode='json') for p in result.fx_source_ledger.postings.values()],
+            },
         }
         if timing_forecasts is not None:
             artifacts["timing_forecasts.json"] = timing_forecasts
@@ -148,6 +164,7 @@ def run_comparison(scenario: Scenario, budget_minor: int, store: RunStore, *,
             metadata["scenario_seed"] = scenario_seed
         metadata["scenario_count"] = scenario_count
         metadata["common_shock_weight"] = common_shock_weight
+        metadata['timing_bias_minutes'] = timing_bias_minutes
         run_id = store.publish(artifacts, metadata)
         reports.append({"run_id": run_id, "policy_id": plan.policy_id, **metrics})
     return {"scenario_id": scenario.scenario_id, "runs": reports}

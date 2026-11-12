@@ -24,6 +24,8 @@ class StudyRequest(BaseModel):
     forecast_seeds: list[Seed] = Field(default_factory=lambda: [7, 42, 101], min_length=1, max_length=5)
     common_shock_weights: list[Weight] = Field(default_factory=lambda: [.5], min_length=1, max_length=3)
     scenario_count: int = Field(default=100, ge=1, le=500, strict=True)
+    timing_bias_minutes: list[Annotated[int, Field(strict=True, ge=-1440, le=1440)]] = Field(default_factory=lambda: [0], min_length=1, max_length=3)
+    cost_multipliers: list[Annotated[float, Field(ge=0, le=10, allow_inf_nan=False)]] = Field(default_factory=lambda: [1], min_length=1, max_length=3)
     train_risk: bool = True
     feature_ablations: bool = False
 
@@ -35,6 +37,8 @@ class StudyRequest(BaseModel):
         self.budgets = sorted(set(self.budgets))
         self.forecast_seeds = sorted(set(self.forecast_seeds))
         self.common_shock_weights = sorted(set(self.common_shock_weights))
+        self.timing_bias_minutes = sorted(set(self.timing_bias_minutes))
+        self.cost_multipliers = sorted(set(self.cost_multipliers))
         return self
 
 
@@ -51,7 +55,7 @@ def validate_study(root, request):
             if not check['eligible']:
                 raise ValueError('; '.join(check['reasons']))
         episodes += len(scenarios)
-    units = episodes*len(request.budgets)*len(request.forecast_seeds)*len(request.common_shock_weights)
+    units = episodes*len(request.budgets)*len(request.forecast_seeds)*len(request.common_shock_weights)*len(request.timing_bias_minutes)*len(request.cost_multipliers)
     if units > 240:
         raise ValueError(f'Study needs {units} comparisons; limit is 240. Reduce datasets or grid sizes.')
     return {'episodes': episodes, 'comparisons': units}
@@ -108,6 +112,7 @@ def _execute(root, request, checkpoint, progress):
         report = run_experiment(root, [dataset_id], [int(b*100) for b in request.budgets],
             timing_model_id=part['timing_model_id'], seeds=request.forecast_seeds,
             scenario_count=request.scenario_count, common_shock_weights=request.common_shock_weights,
+            timing_bias_minutes=request.timing_bias_minutes, cost_multipliers=request.cost_multipliers,
             checkpoint=part, progress=report_progress)
         part['research_report_id'] = report['experiment_id']
         data = json.loads((Path(report['directory'])/'report.json').read_text())

@@ -59,7 +59,7 @@ def publish_report(root: Path, identity: dict, files: dict[str, bytes]):
 
 def run_experiment(root: Path, dataset_ids: list[str], budgets: list[int], *,
                    timing_model_id: str | None = None, seeds=(42,), scenario_count=200,
-                   common_shock_weights=(.5,), checkpoint=None, progress=None):
+                   common_shock_weights=(.5,), timing_bias_minutes=(0,), cost_multipliers=(1,), checkpoint=None, progress=None):
     if not dataset_ids or not budgets or any(b < 0 for b in budgets):
         raise ValueError('Supply datasets and nonnegative budgets')
     if not seeds or any(s < 0 for s in seeds) or not 1 <= scenario_count <= 10000:
@@ -69,7 +69,16 @@ def run_experiment(root: Path, dataset_ids: list[str], budgets: list[int], *,
     import math
     if not common_shock_weights or any(not math.isfinite(w) or not 0 <= w <= 1 for w in common_shock_weights):
         raise ValueError("Common-shock weights must be finite values from zero to one")
+    from itertools import product
+    if not timing_bias_minutes or any(type(v) is not int or not -1440 <= v <= 1440 for v in timing_bias_minutes):
+        raise ValueError('Invalid timing bias grid')
+    if any(timing_bias_minutes) and timing_model_id is None:
+        raise ValueError('Timing bias requires a timing model')
+    if not cost_multipliers or any(not math.isfinite(float(v)) or not 0 <= float(v) <= 10 for v in cost_multipliers):
+        raise ValueError('Cost multipliers must be finite values from zero to ten')
     shocks = sorted(set(common_shock_weights))
+    biases = sorted(set(timing_bias_minutes))
+    costs = sorted(set(map(float, cost_multipliers)))
     checkpoint = checkpoint if checkpoint is not None else {}
     progress = progress or (lambda stage, outputs: None)
     datasets = sorted(set(dataset_ids))
@@ -108,10 +117,14 @@ def run_experiment(root: Path, dataset_ids: list[str], budgets: list[int], *,
         rates = None
         for budget in budgets:
             for seed in seeds:
-                for shock in shocks:
+                for shock, bias, multiplier in product(shocks, biases, costs):
+                    stressed = scenario.model_copy(update={'costs': scenario.costs.model_copy(update={
+                        'annual_bridge_rate': scenario.costs.annual_bridge_rate*Decimal(str(multiplier)),
+                        'daily_late_rate': scenario.costs.daily_late_rate*Decimal(str(multiplier)),
+                        'fallback_fee_minor': int(Decimal(scenario.costs.fallback_fee_minor)*Decimal(str(multiplier)))})})
                     key = 'study_comparison_' + digest({'dataset': dataset_id, 'scenario': scenario.scenario_id,
                         'budget': budget, 'seed': seed, 'shock': shock, 'model': timing_model_id,
-                        'count': scenario_count})[:20]
+                        'count': scenario_count, 'bias': bias, 'cost_multiplier': multiplier})[:20]
                     progress('Comparing held-out episodes', checkpoint)
                     if key in checkpoint:
                         comparison = checkpoint[key]
@@ -120,37 +133,37 @@ def run_experiment(root: Path, dataset_ids: list[str], budgets: list[int], *,
                             if saved['code_hash'] != _code_hash():
                                 raise ValueError('Study code changed after checkpoint; start a new study')
                     else:
-                        comparison = run_comparison(scenario, budget, store, timing_model_id=timing_model_id,
+                        comparison = run_comparison(stressed, budget, store, timing_model_id=timing_model_id,
                             scenario_seed=seed, scenario_count=scenario_count, common_shock_weight=shock,
-                            fx_rate_snapshot=rates)
+                            fx_rate_snapshot=rates, timing_bias_minutes=bias)
                         checkpoint[key] = comparison
                     rates = store.read(comparison['runs'][0]['run_id'], 'fx_rates.json')
                     checkpoint['study_progress'] = {'completed': sum(k.startswith('study_comparison_') for k in checkpoint),
-                        'total': len(scenarios)*len(budgets)*len(seeds)*len(shocks)}
+                        'total': len(scenarios)*len(budgets)*len(seeds)*len(shocks)*len(biases)*len(costs)}
                     progress('Saved held-out comparison', checkpoint)
                     baseline = next(run for run in comparison['runs'] if run['policy_id'] == 'fixed-0')
                     for run in comparison['runs']:
                         rows.append({'dataset_id': dataset_id, 'scenario_id': scenario.scenario_id,
-                            'forecast_seed': seed, 'common_shock_weight': shock, **run,
+                            'forecast_seed': seed, 'common_shock_weight': shock, 'timing_bias_minutes': bias, 'cost_multiplier': multiplier, **run,
                             'failures_avoided_vs_no_reserve': baseline['failed_count']-run['failed_count'],
                             'cost_saved_vs_no_reserve': str(Decimal(baseline['total_cost'])-Decimal(run['total_cost']))})
     if not rows:
         raise ValueError('No test scenarios found')
     groups = defaultdict(list)
     for row in rows:
-        groups[(row['currency'], row['budget_limit'], row['policy_id'], row['common_shock_weight'])].append(row)
+        groups[(row['currency'], row['budget_limit'], row['policy_id'], row['common_shock_weight'], row['timing_bias_minutes'], row['cost_multiplier'])].append(row)
     summary = []
-    for (currency, budget, policy, shock), group in sorted(groups.items()):
+    for (currency, budget, policy, shock, bias, multiplier), group in sorted(groups.items()):
         summary.append({'currency': currency, 'budget_limit': budget, 'policy_id': policy,
             'test_days': len({(r['dataset_id'], r['scenario_id']) for r in group}),
-            'forecast_repeats': len(seeds), 'common_shock_weight': shock,
+            'forecast_repeats': len(seeds), 'common_shock_weight': shock, 'timing_bias_minutes': bias, 'cost_multiplier': multiplier,
             'mean_failed_count': sum(r['failed_count'] for r in group)/len(group),
             'mean_failures_avoided': sum(r['failures_avoided_vs_no_reserve'] for r in group)/len(group),
             'mean_total_cost': str(sum((Decimal(r['total_cost']) for r in group), Decimal(0))/len(group)),
             'mean_cost_saved': str(sum((Decimal(r['cost_saved_vs_no_reserve']) for r in group), Decimal(0))/len(group))})
     identity = {'dataset_ids': datasets, 'budgets_minor': budgets, 'timing_model_id': timing_model_id,
                 'forecast_seeds': seeds, 'scenario_count': scenario_count, 'split': 'test',
-                'code_hash': _code_hash(), 'common_shock_weights': shocks}
+                'code_hash': _code_hash(), 'common_shock_weights': shocks, 'timing_bias_minutes': biases, 'cost_multipliers': costs}
     from t1fx.research_metrics import policy_uncertainty
     report = {'identity': identity, 'summary': summary, 'comparisons': rows,
               'uncertainty': policy_uncertainty(rows),

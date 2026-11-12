@@ -14,10 +14,10 @@ def policy_uncertainty(rows, *, seed=42, repetitions=1000):
     groups = defaultdict(lambda: defaultdict(list))
     for row in rows:
         key = (row['currency'], row['budget_limit'], row['policy_id'],
-               row.get('common_shock_weight', .5))
+               row.get('common_shock_weight', .5), row.get('timing_bias_minutes', 0), row.get('cost_multiplier', 1))
         groups[key][(row['dataset_id'], row['scenario_id'])].append(row)
     result = []
-    for (currency, budget, policy, shock), episodes in sorted(groups.items()):
+    for (currency, budget, policy, shock, bias, cost), episodes in sorted(groups.items()):
         sample = np.asarray([
             [np.mean([float(r[field]) for r in values]) for field in
              ('failures_avoided_vs_no_reserve', 'cost_saved_vs_no_reserve')]
@@ -25,7 +25,7 @@ def policy_uncertainty(rows, *, seed=42, repetitions=1000):
         ])
         count = len(sample)
         item = {'currency': currency, 'budget_limit': budget, 'policy_id': policy,
-                'common_shock_weight': shock, 'synthetic_episodes': count,
+                'common_shock_weight': shock, 'timing_bias_minutes': bias, 'cost_multiplier': cost, 'synthetic_episodes': count,
                 'status': 'INSUFFICIENT_EPISODES' if count < 2 else ('FEW_EPISODES' if count < 10 else 'OK'),
                 'bootstrap_seed': seed, 'repetitions': repetitions if count >= 2 else 0}
         rng = np.random.default_rng(seed)

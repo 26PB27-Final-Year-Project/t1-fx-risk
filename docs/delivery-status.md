@@ -47,14 +47,31 @@ were preserved. New live study artifacts are in `artifacts/release-study/`.
 | Item | Remaining work / reason |
 | --- | --- |
 | Fully verified calendar coverage | Route-specific INR FX calendar and subsequently published CAD/JPY years; domestic RTGS/public holidays cannot substitute for these. |
-| Complete research experiment suite | Timing-error studies, broader stress/cost grids and out-of-distribution studies beyond the executed budget/shared-shock/feature comparisons. |
+| Complete research experiment suite | Timing-error and replay-cost grids are now implemented; broader out-of-distribution cohorts and empirical validation remain. |
 | Performance at all supported limits | Cold 10,000-trade full validation remains slower; maximum-size training/native solver RSS and large-catalog benchmarks remain. |
 | Real settlement validation | Requires anonymized real deadlines, receipts and outcomes; none were supplied. |
 | More advanced timing model | Separately calibrated predictive timing and fitted dependence remain extensions. |
-| Treasury/accounting expansion | Rolling balances, full source/target FX ledgers and richer repayment policies require new financial contracts and invariants. |
+| Treasury/accounting expansion | Source booking debits and target receipt credits now have separate conserved cash ledgers. Rolling balances, counterparty receivable accounting and richer repayment policies remain. |
 | Securities delivery | Inventory shortages, partial settlement and contractual netting remain outside the model. |
 | Public deployment | Authentication, user isolation, quotas, TLS deployment and operational monitoring are not implemented or deployed. |
 | Cross-platform release acceptance | Remote OS CI and local Firefox launch need confirmation; this work ran on macOS. |
 
 The application remains a single-operator synthetic research system. The remaining
 extensions were not represented as completed fixes or silently approximated.
+
+## Follow-up implementation
+
+Commit `8819c5f` adds bounded timing-error (-1440 to +1440 minute) and replay-cost
+(0–10×) study grids. Saved timing bundles and actual receipt events are unchanged;
+confidence intervals are stratified by setting. Costs remain distinct from the
+LP planning surrogate. A new source ledger debits prefunded FX commitments at
+booking; the existing target ledger credits receipts. Separate conservation checks
+run on both. Funding exposes final source balances with explicit replay labeling.
+
+Verification: **163 backend tests passed**, frontend typecheck/build passed, and
+**six Chromium/WebKit acceptance checks passed**, including the new grids. The
+multi-browser acceptance test now selects its fixture explicitly rather than
+assuming another browser has not created research outputs on the shared server.
+
+These additions do not complete the remaining advanced model, rolling treasury,
+securities, real-data, deployment or external verification items in the table.

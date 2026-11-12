@@ -43,3 +43,14 @@ Model bundles under `artifacts/timing_models/` are immutable, content addressed 
 ## Limits
 
 Forecast quality is limited by synthetic training coverage. Missing receipts are treated conservatively; this is not a survival estimator for censoring. Route/state classifiers, separate probability calibration, fitted correlation, rolling liquidity, and timing-model-error studies remain future work; multi-day budget/shared-shock studies and paired intervals are available in Experiments. The default comparison uses USD settlement and dated Frankfurter valuation rates. Standalone funding optimization retains explicit currency conversion support. The original smoke configuration often expects FX after the settlement deadline, so its policy results may be identical even with timing scenarios; the acceptance tests include a receipt expected exactly at the deadline where timing uncertainty changes the allocation and realised outcome.
+
+## Source-currency accounting
+
+New runs publish `fx_source_ledger.json`, also exposed by the funding API and
+Funding → FX source balances after replay. Source capacities are modeled as
+prefunded balances; each FX booking debits its source exactly once. Target
+receipts credit the existing settlement ledger. Both ledgers enforce nonnegative
+cash and conservation. Unreceived FX remains a claim; no refund is invented.
+Balances are realized replay evidence and do not enter point-in-time risk features.
+Older runs without this artifact remain readable. This is not rolling treasury or
+a complete bank general ledger with double-entry counterparty receivables.

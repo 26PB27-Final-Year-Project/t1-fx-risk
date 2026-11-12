@@ -4,6 +4,21 @@ from datetime import date, time
 NYSE_SOURCE = 'https://www.nyse.com/trade/hours-calendars'
 USD_SOURCE = 'https://www.frbservices.org/about/holiday-schedules/'
 EUR_SOURCE = 'https://www.ecb.europa.eu/ecb/contacts/working-hours/html/index.en.html'
+CAD_SOURCE = 'https://www.payments.ca/system-closure-schedule'
+GBP_SOURCE = 'https://www.gov.uk/bank-holidays'
+JPY_SOURCE = 'https://www.boj.or.jp/en/about/outline/holi.htm'
+CAD = {
+    2026: '01-01 04-03 05-18 07-01 09-07 09-30 10-12 11-11 12-25 12-28',
+    2027: '01-01 03-26 05-24 07-01 09-06 09-30 10-11 11-11 12-27 12-28',
+}
+GBP = {
+    2026: '01-01 04-03 04-06 05-04 05-25 08-31 12-25 12-28',
+    2027: '01-01 03-26 03-29 05-03 05-31 08-30 12-27 12-28',
+}
+JPY = {
+    2026: '01-01 01-02 01-03 01-12 02-11 02-23 03-20 04-29 05-03 05-04 05-05 05-06 07-20 08-11 09-21 09-22 09-23 10-12 11-03 11-23 12-31',
+    2027: '01-01 01-02 01-03 01-11 02-11 02-23 03-21 03-22 04-29 05-03 05-04 05-05 07-19 08-11 09-20 09-23 10-11 11-03 11-23 12-31',
+}
 NYSE = {
     2026: '01-01 01-19 02-16 04-03 05-25 06-19 07-03 09-07 11-26 12-25',
     2027: '01-01 01-18 02-15 03-26 05-31 06-18 07-05 09-06 11-25 12-24',
@@ -26,7 +41,7 @@ def dates(table):
 
 def apply_calendar_bundle(config):
     """Pinned 2026–2028 scope; no national-holiday API masquerades as a payment calendar."""
-    if config.calendar_bundle != 'us-2026-2028':
+    if config.calendar_bundle not in ('us-2026-2028', 'global-2026-2027'):
         return config
     coverage = {'valid_from': date(2026, 1, 1), 'valid_to': date(2028, 12, 31)}
     market = config.market.model_copy(update={**coverage, 'profile_id': 'us-equity-calendar-2026-2028', 'holidays': dates(NYSE),
@@ -43,6 +58,17 @@ def apply_calendar_bundle(config):
                     'profile_id': currency.lower() + '-payment-official-2026-2028',
                     'holidays': dates(USD if currency == 'USD' else EUR),
                     'classification': 'sourced', 'source_url': USD_SOURCE if currency == 'USD' else EUR_SOURCE})
+            elif config.calendar_bundle == 'global-2026-2027':
+                table, source = {'CAD': (CAD, CAD_SOURCE), 'GBP': (GBP, GBP_SOURCE),
+                                 'JPY': (JPY, JPY_SOURCE)}.get(currency, (None, None))
+                # Do not label a generic INR weekday convention as a payment-system feed.
+                # Domestic RTGS availability does not establish USD/INR FX value dates.
+                calendar = calendar.model_copy(update={
+                    'valid_from': date(2026, 1, 1), 'valid_to': date(2027, 12, 31),
+                    'profile_id': currency.lower() + ('-payment-2026-2027-v1' if table else '-weekday-assumption-2026-2027-v1'),
+                    'holidays': dates(table) if table else calendar.holidays,
+                    'classification': 'sourced' if table else 'assumption', 'source_url': source,
+                })
             calendars[side + '_calendar'] = calendar
         routes.append(route.model_copy(update=calendars))
     return type(config).model_validate(config.model_dump() | {'market': market.model_dump(),
@@ -55,4 +81,8 @@ def coverage_report(config):
             'routes': [{'pair': f'{r.sell_currency}/{r.buy_currency}',
                         'sell_calendar': r.sell_calendar.classification,
                         'buy_calendar': r.buy_calendar.classification,
+                        'valid_from': max(r.sell_calendar.valid_from, r.buy_calendar.valid_from).isoformat(),
+                        'valid_to': min(r.sell_calendar.valid_to, r.buy_calendar.valid_to).isoformat(),
+                        'sell_source': r.sell_calendar.source_url,
+                        'buy_source': r.buy_calendar.source_url,
                         'cutoff': 'scenario assumption'} for r in config.fx_routes]}

@@ -69,7 +69,7 @@ class GenerationConfig(Contract):
     start_date: date = date(2026, 10, 13)
     counterparty_count: int = Field(default=20, ge=1, le=1000)
     pool_count: int = Field(default=8, ge=1, le=100)
-    calendar_bundle: Literal["us-2026-2028"] | None = None
+    calendar_bundle: Literal["us-2026-2028", "global-2026-2027"] | None = None
     market: CalendarProfile
     fx_routes: tuple[FXRouteProfile, ...] = Field(min_length=1)
     arrival_open: time = time(9, 30)

@@ -63,3 +63,20 @@ def test_fx_trade_references_reject_unknown_or_different_pool():
     data['fx_legs'][0]['trade_id'] = other.trade_id
     with pytest.raises(ValueError, match='FX trade reference'):
         Scenario.model_validate(data)
+
+
+def test_global_bundle_sources_and_coverage():
+    from datetime import date
+    from pathlib import Path
+    from t1fx.generation import load_config
+    from t1fx.market_data import apply_calendar_bundle, coverage_report
+    config = load_config(Path('configs/generation/smoke.json'))
+    routes = {r.sell_currency: r for r in config.fx_routes}
+    for currency, closed in [('CAD', '2027-09-30'), ('GBP', '2027-12-28'), ('JPY', '2027-03-22')]:
+        calendar = routes[currency].sell_calendar
+        assert calendar.classification == 'sourced'
+        assert not calendar.is_settlement_day(date.fromisoformat(closed))
+        assert calendar.valid_to == date(2027, 12, 31)
+    assert routes['INR'].sell_calendar.classification == 'assumption'
+    assert all('valid_to' in item for item in coverage_report(config)['routes'])
+    assert apply_calendar_bundle(config) == config

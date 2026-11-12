@@ -1,6 +1,6 @@
-import { Experiments, WorkerStatus } from './Experiments';
+import { WorkerStatus } from './WorkerStatus';
 import { Evaluation, MonthlySchedule } from './Evaluation';
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/ibm-plex-sans';
 import '@fontsource/ibm-plex-mono/500.css';
@@ -22,6 +22,8 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbS
 import { Separator } from '@/components/ui/separator';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarSeparator, SidebarTrigger, useSidebar } from '@/components/ui/sidebar';
 import { Icon, ThemeControl, Status, StatCard } from './components';
+
+const Experiments=lazy(()=>import('./Experiments').then(module=>({default:module.Experiments})));
 
 type Run = {run_id: string; scenario_id: string; policy_id: string; decision_at: string; result_as_of: string; reference_policy_id: string; timing_model_id?: string; scenario_count?:number; scenario_seed?:number; common_shock_weight?:number};
 type Trade = {trade_label?: string; security_label?: string; counterparty_label?: string;observed_settled: boolean;fx_conversions: {sell_currency:string;sell_amount:string;buy_currency:string;buy_amount:string;pricing?:{rate_base?:string;rate_usd?:string;observed_date:string}}[];trade_id: string; counterparty_id: string; cash_pool_id: string; currency: string; settlement_amount: string; remaining_obligation: string; observed_pool_cash: string; instruction_state: string; ssi_status: string; minutes_to_deadline: number; deadline_at: string; executed_at: string; prediction: {score: number; status: string; factors: string[]; recommended_action: string}};
@@ -84,7 +86,7 @@ function App() {
       {tab!=='Experiments' && <ReadingGuide tab={tab}/>}
 
       <ErrorBox message={error}/>{error&&<Button variant="outline" disabled={refreshing} onClick={()=>void refresh()}>Retry loading saved runs</Button>}
-      {tab==='Experiments' ? <Experiments onOpen={(id,next)=>{setTab(next);void refresh(id);}}/> : <><section className="run-bar" aria-label="Selected simulation"><div className="run-icon"><Icon name="grid" size={21}/></div><Label>Choose a simulation run<Select label="Run" value={runId} onValueChange={setRunId} disabled={!runs.length} options={[{value:'',label:'Select a run',disabled:true}, ...runs.map(r=>({value:r.run_id,label:`${new Date(r.decision_at).toLocaleDateString('en-GB',{timeZone:'UTC'})} · ${policyName(r.policy_id)} · ${r.run_id.slice(-6)}`}))]}/></Label><Tooltip><TooltipTrigger asChild><Button variant="outline" size="icon" className="icon-button secondary" aria-label="Refresh saved runs" disabled={refreshing} aria-busy={refreshing} onClick={() => void refresh()}><RotateCw size={20} aria-hidden="true"/></Button></TooltipTrigger><TooltipContent side="bottom">Refresh saved runs</TooltipContent></Tooltip></section>
+      {tab==='Experiments' ? <Suspense fallback={<p role="status">Loading experiments…</p>}><Experiments onOpen={(id,next)=>{setTab(next);void refresh(id);}}/></Suspense> : <><section className="run-bar" aria-label="Selected simulation"><div className="run-icon"><Icon name="grid" size={21}/></div><Label>Choose a simulation run<Select label="Run" value={runId} onValueChange={setRunId} disabled={!runs.length} options={[{value:'',label:'Select a run',disabled:true}, ...runs.map(r=>({value:r.run_id,label:`${new Date(r.decision_at).toLocaleDateString('en-GB',{timeZone:'UTC'})} · ${policyName(r.policy_id)} · ${r.run_id.slice(-6)}`}))]}/></Label><Tooltip><TooltipTrigger asChild><Button variant="outline" size="icon" className="icon-button secondary" aria-label="Refresh saved runs" disabled={refreshing} aria-busy={refreshing} onClick={() => void refresh()}><RotateCw size={20} aria-hidden="true"/></Button></TooltipTrigger><TooltipContent side="bottom">Refresh saved runs</TooltipContent></Tooltip></section>
       {run && tab === 'Trades' && <Evaluation key={`evaluation:${run.run_id}`} run={run} onResult={id => void refresh(id)}/>}
       {loading ? <Empty>Loading stored runs…</Empty> : !run ? <div className="first-run"><div className="first-run-index">Create your first experiment</div><div className="first-run-content"><div className="empty-icon"><Icon name="grid" size={28}/></div><div><h2>No runs yet</h2><p>A run is a saved simulation. Create one to explore example trades and compare funding decisions.</p><div className="first-run-steps"><span><b>1</b> Create a dataset in Experiments</span><span><b>2</b> Train models and compare funding</span><span><b>3</b> Open the resulting trades here</span></div></div><Button onClick={() => setTab("Experiments")}><Icon name="flask" size={16}/>Create an experiment</Button></div></div> : <div key={`results:${run.run_id}`}>
         {tab === 'Trades' && <Trades run={run}/>}

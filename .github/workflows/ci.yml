@@ -36,7 +36,7 @@ jobs:
       - run: uv sync --locked --extra ml --extra parquet
       - run: npm ci --prefix frontend
       - run: npm run build --prefix frontend
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox webkit
         working-directory: frontend
       - run: uv run --no-sync npm run test:e2e --prefix frontend
         env:

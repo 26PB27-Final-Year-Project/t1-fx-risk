@@ -39,12 +39,17 @@ class StudyRequest(BaseModel):
 
 
 def validate_study(root, request):
-    from t1fx.workflow import dataset_scenarios
+    from t1fx.workflow import dataset_scenarios, WorkflowRequest, _scenario_compatibility
     episodes = 0
     for dataset_id in request.dataset_ids:
         _, scenarios = dataset_scenarios(root, dataset_id)
         if not scenarios or any({t.bucket.currency for t in s.trades} != {'USD'} for s in scenarios):
             raise ValueError('Studies require held-out USD settlement scenarios')
+        for scenario in scenarios:
+            check = _scenario_compatibility(root, WorkflowRequest(kind='compare',
+                dataset_id=dataset_id, scenario_id=scenario.scenario_id), scenarios, {})
+            if not check['eligible']:
+                raise ValueError('; '.join(check['reasons']))
         episodes += len(scenarios)
     units = episodes*len(request.budgets)*len(request.forecast_seeds)*len(request.common_shock_weights)
     if units > 240:

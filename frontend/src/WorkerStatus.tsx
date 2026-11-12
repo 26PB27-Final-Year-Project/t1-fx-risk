@@ -1,0 +1,3 @@
+import { useEffect, useState } from 'react';
+async function request(path:string){const response=await fetch('/api/v1'+path);if(!response.ok)throw Error('Health unavailable');return response.json();}
+export function WorkerStatus(){const [health,setHealth]=useState<any>(null);useEffect(()=>{let live=true;const sync=()=>request('/workflow/health').then(r=>{if(live)setHealth(r);}).catch(()=>{if(live)setHealth(null);});void sync();const id=setInterval(sync,5000);return()=>{live=false;clearInterval(id);};},[]);return <span role="status" className="worker-status">{health?.worker.available?'Worker available':'Worker unavailable · jobs will wait'}</span>;}

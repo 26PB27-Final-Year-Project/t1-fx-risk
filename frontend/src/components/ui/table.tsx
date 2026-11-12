@@ -9,6 +9,13 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
       role="region"
       aria-label={props["aria-label"] || "Scrollable results table"}
       className="relative w-full overflow-x-auto"
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault()
+          event.currentTarget.scrollLeft += event.key === "ArrowRight" ? 80 : -80
+        }
+      }}
     >
       <table
         data-slot="table"

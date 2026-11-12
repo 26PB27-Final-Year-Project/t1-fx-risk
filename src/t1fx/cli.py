@@ -75,6 +75,10 @@ def main(argv=None):
     experiment.add_argument("--seeds", nargs="+", type=int, default=[42], help="Forecast seeds, not new trade datasets")
     experiment.add_argument("--scenario-count", type=int, default=200)
     workspace = sub.add_parser('workspace', help='Offline backup, restore and safe artifact archiving')
+    benchmark = sub.add_parser('benchmark', help='Measure dataset catalog and validation latency')
+    benchmark.add_argument('--dataset', required=True)
+    benchmark.add_argument('--repeats', type=int, default=3)
+    benchmark.add_argument('--output', type=Path, required=True)
     maintenance = workspace.add_subparsers(dest='operation', required=True)
     maintenance.add_parser('inventory')
     backup = maintenance.add_parser('backup')
@@ -94,7 +98,16 @@ def main(argv=None):
     serve.add_argument("--port", type=int, default=8000)
     args = parser.parse_args(argv)
     store = RunStore(args.artifacts)
-    if args.command == 'workspace':
+    if args.command == 'benchmark':
+        from t1fx.benchmark import benchmark_dataset
+        try:
+            result = benchmark_dataset(args.artifacts, args.dataset, args.repeats)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_bytes(canonical_bytes(result))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
+    elif args.command == 'workspace':
         from t1fx import workspace as management
         try:
             if args.operation == 'inventory':

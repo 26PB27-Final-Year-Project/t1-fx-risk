@@ -61,6 +61,8 @@ def backup(root, destination):
                 if not path.is_file() or path.name in ('.maintenance.lock', 'jobs.sqlite3-wal', 'jobs.sqlite3-shm'):
                     continue
                 relative = path.relative_to(root).as_posix()
+                if relative == 'workspace-backup.json':
+                    raise ValueError('Reserved backup manifest name exists in workspace')
                 source = path
                 if relative == 'jobs.sqlite3':
                     source = temporary/'jobs.sqlite3'
@@ -118,6 +120,8 @@ def archive_artifact(root, kind, artifact_id, *, apply=False):
     candidate = root/roots[kind][0]/(artifact_id+'.json' if kind == 'timing-model' else artifact_id)
     if not candidate.exists() or candidate.is_symlink():
         raise ValueError('Artifact not found or is a symlink')
+    if not candidate.resolve().is_relative_to(root.resolve()):
+        raise ValueError('Artifact resolves outside workspace')
     def contains(value):
         if isinstance(value, str):
             return artifact_id in value
@@ -125,6 +129,8 @@ def archive_artifact(root, kind, artifact_id, *, apply=False):
             return any(contains(k) or contains(v) for k, v in value.items())
         return isinstance(value, list) and any(map(contains, value))
     with maintenance(root):
+        if any(path.is_symlink() for path in root.rglob('*')):
+            raise ValueError('Cannot safely scan workspace symlinks')
         references = []
         for path in root.rglob('*.json'):
             if path == candidate or candidate in path.parents or '.archive' in path.relative_to(root).parts:

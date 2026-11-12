@@ -1,3 +1,5 @@
+> Current release checks: [delivery status](delivery-status.md). The dated records below are historical and may describe retired configurations.
+
 # Milestone verification — 8 November 2026
 
 Current settlement currency: **USD**. Earlier records below are historical and may describe retired EUR configurations.

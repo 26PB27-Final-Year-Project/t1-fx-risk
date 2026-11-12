@@ -1,3 +1,5 @@
+> Historical review. Current scope and checks are in [delivery status](delivery-status.md).
+
 # Project review — 4 November 2026
 
 ## Scope and evidence

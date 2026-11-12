@@ -46,7 +46,7 @@ This is a single-operator local research application. The guided workflow curren
 
 FX/time connectivity checks are explicit and can take several seconds per provider. Provider availability is required for uncached generation prices and the first valuation snapshot. Tests freeze provider responses but exercise real generation, training, accounting and optimization. Synthetic performance is not evidence of real-market accuracy. Independent test days, not forecast draws, determine the size of the independent evaluation cohort.
 
-Experiment exports include descriptive policy metrics; they do not add statistical confidence intervals or an automatic hypothesis test. Worker progress is stage-level, not per boosting round. User authentication, public deployment and distributed compute are outside this local workflow.
+Single-experiment exports include descriptive policy metrics. Research study exports additionally include paired episode-bootstrap intervals, without automatic hypothesis-based model selection. Worker progress is stage-level, not per boosting round. User authentication, public deployment and distributed compute are outside this local workflow.
 
 ## Verification record — 9 November 2026
 

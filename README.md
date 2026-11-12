@@ -71,7 +71,7 @@ Training uses chronological training, tuning, calibration and test partitions, w
 
 ## Data and reproducibility
 
-The guided workflow settles in USD, with EUR, CAD, GBP, JPY and INR funding routes. Generation uses dated FX references without a fixed-price fallback. US/EUR calendars have sourced 2026–2028 snapshots; other payment calendars and route cutoffs include documented assumptions and narrower coverage. Unsupported dates fail validation.
+The guided workflow settles in USD, with EUR, CAD, GBP, JPY and INR funding routes. Generation uses dated FX references without a fixed-price fallback. US/EUR calendars have sourced 2026–2028 snapshots; CAD/GBP/JPY closures cover 2026–2027. INR remains an explicitly assumed weekday route; route cutoffs are assumptions. See [calendar sources](docs/calendars.md). Unsupported dates fail validation.
 
 Everything is stored in the chosen artifact directory, defaulting to `artifacts/`:
 
@@ -89,6 +89,29 @@ Timestamps are timezone-aware UTC. The engine uses integer minor currency units;
 Internet access is needed for uncached FX prices and online time. Use **Check provider connectivity** in Experiments to diagnose provider failures. Synthetic accuracy is not evidence of real-world performance; repeated timing draws are not independent test days.
 
 The dataset list verifies file checksums and reads display metadata without decoding every table. Full table and chronological validation runs before eligibility checks and execution; successful checks are reused within the process, with file checksums still verified on every read. Model choices share one dataset validation and decision-time replay per batch. The first operation after restarting can therefore take longer than browsing or later operations.
+
+## Research studies and workspace tools
+
+Expand **Research study** in Experiments to select up to five datasets and run all
+held-out days over budgets, forecast seeds and shared-delay assumptions. Jobs save
+completed stages for retry. Optional feature-group ablations refit models using
+training/tuning/calibration partitions only. Study JSON includes paired funding
+confidence intervals; CSV retains exact per-policy outcomes. See the
+[research protocol](docs/research-studies.md) before interpreting those intervals.
+
+Use [workspace tools](docs/workspace.md) for verified backups, restore into a new
+directory, storage inventory and reference-aware artifact archiving. Existing
+outputs are never overwritten by restore. Stop services before maintenance.
+
+Measure your own dataset loading with:
+
+```sh
+uv run --no-sync python -m t1fx.cli benchmark --dataset DATASET_ID --output benchmark.json
+```
+
+Use an ID from dataset details. Measurements report first/warm reads and Python
+allocation peaks; they do not represent native solver peak memory. Current release
+checks and remaining work are recorded in [release status](docs/delivery-status.md).
 
 ## Troubleshooting
 
@@ -118,11 +141,11 @@ The dashboard sends requests to the FastAPI server. A background worker executes
 ```sh
 uv run --no-sync python -m pytest
 npm run build --prefix frontend
-npm exec --prefix frontend -- playwright install chromium
+npm run test:install --prefix frontend
 npm run test:e2e --prefix frontend
 ```
 
-Tests use frozen provider responses while exercising real generation, training and replay. Browser tests start an isolated local server. Build the dashboard before running them.
+Tests use frozen provider responses while exercising real generation, training and replay. Chromium, Firefox and WebKit tests start an isolated local server. Build the dashboard before running them.
 
 Standalone services remain available in separate terminals:
 

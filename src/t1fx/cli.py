@@ -74,6 +74,18 @@ def main(argv=None):
     experiment.add_argument("--timing-model")
     experiment.add_argument("--seeds", nargs="+", type=int, default=[42], help="Forecast seeds, not new trade datasets")
     experiment.add_argument("--scenario-count", type=int, default=200)
+    workspace = sub.add_parser('workspace', help='Offline backup, restore and safe artifact archiving')
+    maintenance = workspace.add_subparsers(dest='operation', required=True)
+    maintenance.add_parser('inventory')
+    backup = maintenance.add_parser('backup')
+    backup.add_argument('--output', type=Path, required=True)
+    restore = maintenance.add_parser('restore')
+    restore.add_argument('--archive', type=Path, required=True)
+    restore.add_argument('--destination', type=Path, required=True)
+    archive = maintenance.add_parser('archive')
+    archive.add_argument('--kind', choices=('dataset','risk-model','timing-model','run','experiment','study'), required=True)
+    archive.add_argument('--id', required=True)
+    archive.add_argument('--apply', action='store_true', help='Move unreferenced artifact to .archive; default is dry-run')
     worker = sub.add_parser("worker", help="Process durable funding jobs; run alongside the API")
     worker.add_argument("--once", action="store_true", help="Process at most one job then exit")
     start = sub.add_parser("start", help="Supervise the dashboard API and worker together")
@@ -82,7 +94,21 @@ def main(argv=None):
     serve.add_argument("--port", type=int, default=8000)
     args = parser.parse_args(argv)
     store = RunStore(args.artifacts)
-    if args.command == "bootstrap":
+    if args.command == 'workspace':
+        from t1fx import workspace as management
+        try:
+            if args.operation == 'inventory':
+                result = management.inventory(args.artifacts)
+            elif args.operation == 'backup':
+                result = management.backup(args.artifacts, args.output)
+            elif args.operation == 'restore':
+                result = management.restore(args.archive, args.destination)
+            else:
+                result = management.archive_artifact(args.artifacts, args.kind, args.id, apply=args.apply)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
+    elif args.command == "bootstrap":
         try:
             from t1fx.demo import bootstrap_demo
             print(json.dumps(bootstrap_demo(args.artifacts, args.trades, args.seed, args.budget), indent=2))

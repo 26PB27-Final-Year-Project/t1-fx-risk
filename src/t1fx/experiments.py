@@ -58,13 +58,20 @@ def publish_report(root: Path, identity: dict, files: dict[str, bytes]):
 
 
 def run_experiment(root: Path, dataset_ids: list[str], budgets: list[int], *,
-                   timing_model_id: str | None = None, seeds=(42,), scenario_count=200):
+                   timing_model_id: str | None = None, seeds=(42,), scenario_count=200,
+                   common_shock_weights=(.5,), checkpoint=None, progress=None):
     if not dataset_ids or not budgets or any(b < 0 for b in budgets):
         raise ValueError('Supply datasets and nonnegative budgets')
     if not seeds or any(s < 0 for s in seeds) or not 1 <= scenario_count <= 10000:
         raise ValueError('Use nonnegative seeds and a scenario count from 1 to 10000')
     if timing_model_id is None and len(set(seeds)) > 1:
         raise ValueError('Multiple forecast seeds require a timing model; they do not regenerate trades')
+    import math
+    if not common_shock_weights or any(not math.isfinite(w) or not 0 <= w <= 1 for w in common_shock_weights):
+        raise ValueError("Common-shock weights must be finite values from zero to one")
+    shocks = sorted(set(common_shock_weights))
+    checkpoint = checkpoint if checkpoint is not None else {}
+    progress = progress or (lambda stage, outputs: None)
     datasets = sorted(set(dataset_ids))
     budgets, seeds = sorted(set(budgets)), sorted(set(seeds))
     store = RunStore(root)
@@ -76,14 +83,15 @@ def run_experiment(root: Path, dataset_ids: list[str], budgets: list[int], *,
     # Validate every input and chronology before publishing comparisons.
     scenarios = []
     for dataset_id in datasets:
-        manifest = validate_dataset(root, dataset_id)
+        manifest = validate_dataset(root, dataset_id, reuse_verified=True)
         directory = root/'datasets'/dataset_id
         trades = json.loads((directory/manifest['tables']['trades']['json']).read_text())
         test_ids = sorted({trade['scenario_id'] for trade in trades if trade['split'] == 'test'})
         for scenario_id in test_ids:
             scenario = Scenario.model_validate_json((directory/'scenarios'/f'{scenario_id}.json').read_text())
-            if model and model.trained_through >= scenario.starts_at:
-                raise ValueError('Timing training labels must mature before each test scenario starts')
+            if model:
+                from t1fx.workflow import ensure_timing_compatible
+                ensure_timing_compatible(root, timing_model_id, scenario)
             scenarios.append((dataset_id, scenario))
     for dataset_id, scenario in scenarios:
         for trade in scenario.trades:
@@ -100,34 +108,53 @@ def run_experiment(root: Path, dataset_ids: list[str], budgets: list[int], *,
         rates = None
         for budget in budgets:
             for seed in seeds:
-                comparison = run_comparison(scenario, budget, store, timing_model_id=timing_model_id,
-                    scenario_seed=seed, scenario_count=scenario_count, fx_rate_snapshot=rates)
-                rates = store.read(comparison['runs'][0]['run_id'], 'fx_rates.json')
-                baseline = next(run for run in comparison['runs'] if run['policy_id'] == 'fixed-0')
-                for run in comparison['runs']:
-                    rows.append({'dataset_id': dataset_id, 'scenario_id': scenario.scenario_id,
-                        'forecast_seed': seed, **run,
-                        'failures_avoided_vs_no_reserve': baseline['failed_count']-run['failed_count'],
-                        'cost_saved_vs_no_reserve': str(Decimal(baseline['total_cost'])-Decimal(run['total_cost']))})
+                for shock in shocks:
+                    key = 'study_comparison_' + digest({'dataset': dataset_id, 'scenario': scenario.scenario_id,
+                        'budget': budget, 'seed': seed, 'shock': shock, 'model': timing_model_id,
+                        'count': scenario_count})[:20]
+                    progress('Comparing held-out episodes', checkpoint)
+                    if key in checkpoint:
+                        comparison = checkpoint[key]
+                        for run in comparison['runs']:
+                            saved = store.validate(run['run_id'])
+                            if saved['code_hash'] != _code_hash():
+                                raise ValueError('Study code changed after checkpoint; start a new study')
+                    else:
+                        comparison = run_comparison(scenario, budget, store, timing_model_id=timing_model_id,
+                            scenario_seed=seed, scenario_count=scenario_count, common_shock_weight=shock,
+                            fx_rate_snapshot=rates)
+                        checkpoint[key] = comparison
+                    rates = store.read(comparison['runs'][0]['run_id'], 'fx_rates.json')
+                    checkpoint['study_progress'] = {'completed': sum(k.startswith('study_comparison_') for k in checkpoint),
+                        'total': len(scenarios)*len(budgets)*len(seeds)*len(shocks)}
+                    progress('Saved held-out comparison', checkpoint)
+                    baseline = next(run for run in comparison['runs'] if run['policy_id'] == 'fixed-0')
+                    for run in comparison['runs']:
+                        rows.append({'dataset_id': dataset_id, 'scenario_id': scenario.scenario_id,
+                            'forecast_seed': seed, 'common_shock_weight': shock, **run,
+                            'failures_avoided_vs_no_reserve': baseline['failed_count']-run['failed_count'],
+                            'cost_saved_vs_no_reserve': str(Decimal(baseline['total_cost'])-Decimal(run['total_cost']))})
     if not rows:
         raise ValueError('No test scenarios found')
     groups = defaultdict(list)
     for row in rows:
-        groups[(row['currency'], row['budget_limit'], row['policy_id'])].append(row)
+        groups[(row['currency'], row['budget_limit'], row['policy_id'], row['common_shock_weight'])].append(row)
     summary = []
-    for (currency, budget, policy), group in sorted(groups.items()):
+    for (currency, budget, policy, shock), group in sorted(groups.items()):
         summary.append({'currency': currency, 'budget_limit': budget, 'policy_id': policy,
             'test_days': len({(r['dataset_id'], r['scenario_id']) for r in group}),
-            'forecast_repeats': len(seeds),
+            'forecast_repeats': len(seeds), 'common_shock_weight': shock,
             'mean_failed_count': sum(r['failed_count'] for r in group)/len(group),
             'mean_failures_avoided': sum(r['failures_avoided_vs_no_reserve'] for r in group)/len(group),
             'mean_total_cost': str(sum((Decimal(r['total_cost']) for r in group), Decimal(0))/len(group)),
             'mean_cost_saved': str(sum((Decimal(r['cost_saved_vs_no_reserve']) for r in group), Decimal(0))/len(group))})
     identity = {'dataset_ids': datasets, 'budgets_minor': budgets, 'timing_model_id': timing_model_id,
                 'forecast_seeds': seeds, 'scenario_count': scenario_count, 'split': 'test',
-                'code_hash': _code_hash(), 'common_shock_weight': 0.5}
+                'code_hash': _code_hash(), 'common_shock_weights': shocks}
+    from t1fx.research_metrics import policy_uncertainty
     report = {'identity': identity, 'summary': summary, 'comparisons': rows,
-              'limitations': 'Synthetic outcomes and assumed costs. Forecast seeds are repeated draws on the same trades, not independent market days. Descriptive means only; no confidence intervals or real-world accuracy claims.'}
+              'uncertainty': policy_uncertainty(rows),
+              'limitations': 'Synthetic outcomes and assumed costs. Forecast seeds are repeated draws on the same trades, not independent market days. Paired bootstrap intervals resample synthetic episodes after averaging forecast repeats; fewer than ten episodes provide weak evidence. No real-world accuracy claims.'}
     headers = list(summary[0])
     table = '<tr>'+''.join(f'<th scope="col">{html.escape(h.replace("_", " "))}</th>' for h in headers)+'</tr>'
     table += ''.join('<tr>'+''.join(f'<td>{html.escape(str(row[h]))}</td>' for h in headers)+'</tr>' for row in summary)

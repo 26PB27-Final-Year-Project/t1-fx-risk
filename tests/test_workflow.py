@@ -399,3 +399,41 @@ def test_damaged_run_does_not_hide_healthy_runs(prepared):
         assert client.get('/health/ready').status_code == 200
     finally:
         path.unlink();directory.rmdir()
+def test_study_job_recovery_real_training_and_exports(prepared, monkeypatch):
+    from t1fx import experiments
+    root, out = prepared
+    client = TestClient(create_app(root))
+    jobs = JobStore(root)
+    payload = {'kind': 'study', 'dataset_ids': [out['dataset_id']], 'budgets': ['0', '100'],
+               'forecast_seeds': [42], 'common_shock_weights': [.5], 'scenario_count': 5, 'feature_ablations': True}
+    assert client.post('/api/v1/studies/jobs', json=payload|{'dataset_ids':['../../etc']},
+                       headers={'Idempotency-Key':'bad-study'}).status_code == 422
+    original = experiments.run_comparison
+    calls = []
+    def fail_second(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError('Interrupted study')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(experiments, 'run_comparison', fail_second)
+    response = client.post('/api/v1/studies/jobs', json=payload, headers={'Idempotency-Key':'study'})
+    assert response.status_code == 202, response.text
+    assert client.post('/api/v1/studies/jobs', json=payload, headers={'Idempotency-Key':'study'}).json()['job_id'] == response.json()['job_id']
+    work_once(root)
+    failed = jobs.get(response.json()['job_id'])
+    assert failed['status'] == 'FAILED'
+    assert failed['result']['outputs']['study_progress']['completed'] == 1
+    monkeypatch.setattr(experiments, 'run_comparison', original)
+    retry = client.post(f"/api/v1/workflow/jobs/{failed['job_id']}/retry", json={}, headers={'Idempotency-Key':'study-retry'})
+    assert retry.status_code == 202
+    work_once(root)
+    done = jobs.get(retry.json()['job_id'])
+    assert done['status'] == 'SUCCEEDED', done
+    study_id = done['result']['outputs']['study_id']
+    report = client.get('/api/v1/studies/'+study_id).json()
+    assert report['model_evaluation'][out['dataset_id']]['risk_metrics']
+    assert len(report['model_evaluation'][out['dataset_id']]['ablations']['groups']) == 4
+    assert report['uncertainty'][0]['synthetic_episodes'] == 2
+    assert client.get(f'/api/v1/studies/{study_id}/export?format=json').json() == report
+    assert 'cost_saved_vs_no_reserve' in client.get(f'/api/v1/studies/{study_id}/export?format=csv').text
+    assert {'study_id':study_id} in client.get('/api/v1/studies').json()['studies']

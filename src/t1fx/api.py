@@ -20,6 +20,7 @@ from t1fx.storage import ArtifactError, RunStore
 from t1fx.jobs import JobConflict, JobStore, RecomputeRequest
 from t1fx.models import ModelStore, ModelUnavailable, RiskModel
 from t1fx.online_clock import online_time, OnlineClockUnavailable
+from t1fx.studies import StudyRequest, validate_study, export_study
 
 
 from t1fx.presentation import trade_labels
@@ -563,8 +564,31 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
             raise HTTPException(409,'Only failed or canceled preparations can be retried')
         if 'kind' not in prior['request']:
             raise HTTPException(422,'This is a funding job. Submit it again from Funding.')
-        body=WorkflowRequest.model_validate(prior['request'])
+        body=(StudyRequest if prior['request'].get('kind') == 'study' else WorkflowRequest).model_validate(prior['request'])
         return jobs.submit_payload(body.model_dump(mode='json'),idempotency_key,retry_of=job_id)
+
+    @app.post('/api/v1/studies/jobs', status_code=202)
+    def submit_study(body: StudyRequest, request: Request,
+                     idempotency_key: str = Header(min_length=1, max_length=128)):
+        require_local_origin(request)
+        validate_study(store.root, body)
+        return jobs.submit(None, body, idempotency_key)
+
+    @app.get('/api/v1/studies')
+    def list_studies():
+        errors = []
+        records = RunStore(store.root/'studies').list_runs(errors=errors)
+        return {'studies': [{'study_id': r['run_id']} for r in records], 'errors': errors}
+
+    @app.get('/api/v1/studies/{record_id}')
+    def study_record(record_id: str):
+        return RunStore(store.root/'studies').read(record_id, 'study.json')
+
+    @app.get('/api/v1/studies/{record_id}/export')
+    def study_export(record_id: str, format: Literal['json', 'csv'] = 'json'):
+        return Response(export_study(store.root, record_id, format),
+            media_type='application/json' if format == 'json' else 'text/csv',
+            headers={'Content-Disposition': f'attachment; filename="study-{record_id}.{format}"'})
 
     @app.get('/api/v1/workflow/experiments/{record_id}')
     def workflow_record(record_id:str):

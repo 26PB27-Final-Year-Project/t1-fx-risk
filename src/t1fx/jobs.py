@@ -101,6 +101,8 @@ class JobStore:
         now = time.time()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if (self.root/'.maintenance.lock').exists():
+                raise JobConflict('Workspace maintenance in progress; retry after it completes')
             checkpoint = None
             if retry_of is not None:
                 source = db.execute("SELECT * FROM jobs WHERE job_id=?", (retry_of,)).fetchone()
@@ -160,6 +162,8 @@ class JobStore:
         now = time.time()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if (self.root/'.maintenance.lock').exists():
+                return None
             db.execute("UPDATE jobs SET status='FAILED',error='Worker lease expired; cancellation could not be confirmed',owner=NULL,lease_until=NULL WHERE status='CANCEL_REQUESTED' AND lease_until<=?", (now,))
             if db.execute("SELECT 1 FROM jobs WHERE status IN ('RUNNING','CANCEL_REQUESTED') AND lease_until>?", (now,)).fetchone():
                 return None
@@ -215,6 +219,12 @@ def work_once(root: Path, lease_seconds=60):
     thread.start()
     try:
         payload = job["request"]
+        if payload.get('kind') == 'study':
+            from t1fx.studies import execute_study
+            result = execute_study(root, payload, job.get('result'),
+                lambda stage, outputs: jobs.checkpoint(job['job_id'], owner, stage, outputs))
+            jobs.finish(job['job_id'], owner, result=result)
+            return True
         if payload.get('kind'):
             from t1fx.workflow import execute_job
             result = execute_job(root, payload, job.get('result'),

@@ -770,3 +770,32 @@ test('model checks batch large catalogs and recover from incomplete responses',a
   expect(sizes).toEqual([100,100,1]);
   await expect(page.getByRole('button',{name:'Retry model checks',exact:true})).toHaveCount(0);
 });
+
+
+test('research study trains models, survives refresh and exports paired evidence', async ({page}) => {
+  test.setTimeout(180000);
+  const response=await page.request.post('/api/v1/workflow/jobs',{data:{kind:'generate',trade_count:200,trading_days:4},headers:{'Idempotency-Key':'browser-study-dataset'}});
+  expect(response.ok()).toBeTruthy();
+  const submitted=await response.json();
+  let datasetId='';
+  await expect.poll(async()=>{const job=await (await page.request.get('/api/v1/jobs/'+submitted.job_id)).json();datasetId=job.result?.outputs?.dataset_id||'';return job.status;},{timeout:60000}).toBe('SUCCEEDED');
+  await page.goto('/?tab=Experiments');
+  await page.getByText('Research study · all held-out days',{exact:true}).click();
+  const section=page.locator('details').filter({has:page.locator('summary').filter({hasText:'Research study · all held-out days'})});
+  const catalog=await (await page.request.get('/api/v1/workflow/catalog?include_models=false')).json();
+  await section.getByRole('checkbox',{name:catalog.datasets.find(d=>d.dataset_id===datasetId).name}).check();
+  await page.getByLabel('Study budgets (USD)',{exact:true}).fill('0');
+  await page.getByLabel('Forecast seeds',{exact:true}).fill('42');
+  await page.getByLabel('Timing draws',{exact:true}).fill('5');
+  await page.getByRole('button',{name:'Run research study',exact:true}).click();
+  await expect(section.getByRole('status')).toContainText('Study:');
+  await page.reload();
+  await page.getByText('Research study · all held-out days',{exact:true}).click();
+  await expect(section.getByRole('status')).toContainText('SUCCEEDED',{timeout:120000});
+  const link=page.getByRole('link',{name:'Study JSON',exact:true});
+  await expect(link).toBeVisible();
+  const report=await (await page.request.get(await link.getAttribute('href'))).json();
+  expect(report.model_evaluation[datasetId].risk_metrics).toBeTruthy();
+  expect(report.uncertainty[0].synthetic_episodes).toBe(1);
+  expect(report.uncertainty[0].cost_saved.lower_95).toBeNull();
+});

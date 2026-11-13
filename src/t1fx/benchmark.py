@@ -1,4 +1,4 @@
-"""Explicit local measurements; no live providers or synthetic speed claims."""
+"""Measured local performance; optional training can require historical FX data."""
 import importlib.metadata
 import platform
 from statistics import median

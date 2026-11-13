@@ -1,5 +1,6 @@
 """Isolated application and worker for browser acceptance checks."""
 import subprocess
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -49,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix="t1fx-browser-") as directory:
     worker=threading.Thread(target=loop,daemon=True)
     worker.start()
     try:
-        uvicorn.run(create_app(root), host="127.0.0.1", port=8765, log_level="warning")
+        uvicorn.run(create_app(root), host="127.0.0.1", port=int(os.environ.get('T1FX_E2E_PORT','8765')), log_level="warning")
     finally:
         stop.set()
         worker.join(timeout=30)

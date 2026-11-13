@@ -24,15 +24,30 @@ were preserved. New live study artifacts are in `artifacts/release-study/`.
 - Reproducible dataset loading benchmark and live-provider three-seed research
   procedure. See [measured evidence](release-evidence.md).
 - Updated README, calendar sources, research, workspace and implementation guides.
+- Exact normalized-table comparison and indexed dated-history features reduce
+  repeated dataset/training work while retaining financial and chronological checks.
+- Both models trained on 20,000 trades, with recorded wall time and native process
+  peak memory. See [performance evidence](performance-evidence.md).
+- Frozen-model operational/liquidity cohorts completed 30 matched comparisons and
+  150 policy runs. Negative cost results are retained in the
+  [recorded evidence](operational-stress-evidence.md).
+- A validated CLI for [external observations](external-validation.md), with source
+  attestations, mature reference-policy labels, frozen-model scoring and immutable
+  outputs. Only synthetic example data has been evaluated.
+- Dataset selectors show a short artifact identifier alongside the readable name,
+  so releases with the same date, trade count and seed can be distinguished.
 
 ## Verification
 
-- Full backend: **161 passed**, one existing Starlette/httpx deprecation warning.
-- After final review guards: **5 targeted backend checks passed**.
-- Chromium: **41 passed**; final changed study/keyboard checks passed again.
-- WebKit: initial suite **40 passed / 1 failed**; fixed the keyboard-scroll defect,
-  then that test and the final study workflow both passed. The entire suite was
-  not repeated after this focused fix.
+- Full backend: **173 passed**, one existing Starlette/httpx deprecation warning.
+- After final external-input and workspace guards: **8 targeted checks passed**.
+- Browser acceptance uses separate workspaces per browser. The final full
+  Chromium/WebKit run passed **82 checks**; two checks still expected the old
+  dataset label. Their selectors were updated and **both focused reruns passed**.
+  All 84 checks have therefore passed against the updated interface, though the
+  whole suite was not repeated after that test-only selector correction.
+  Coverage includes duplicate dataset names, selection across refresh, real model
+  training, research studies, failure recovery, compatibility and exports.
 - Firefox: browser installation succeeded, but launch failed with “Could not find
   profile folder” on this macOS environment, including a direct `/private/tmp`
   retry. No Firefox acceptance pass is claimed. CI execution remains unverified.
@@ -47,9 +62,9 @@ were preserved. New live study artifacts are in `artifacts/release-study/`.
 | Item | Remaining work / reason |
 | --- | --- |
 | Fully verified calendar coverage | Route-specific INR FX calendar and subsequently published CAD/JPY years; domestic RTGS/public holidays cannot substitute for these. |
-| Complete research experiment suite | Timing-error and replay-cost grids are implemented and the 135-comparison campaign is complete; broader out-of-distribution cohorts and empirical validation remain. |
-| Performance at all supported limits | Cold 10,000-trade full validation remains slower; maximum-size training/native solver RSS and large-catalog benchmarks remain. |
-| Real settlement validation | Requires anonymized real deadlines, receipts and outcomes; none were supplied. |
+| Broader research populations | Timing/cost, near-deadline, liquidity and operational campaigns are complete. More populations, market periods and independent empirical validation remain. |
+| Performance at all supported limits | UI-limit 20,000-trade training and process RSS are measured. CLI-limit 100,000-trade and large-catalog capacity runs remain; cold full validation still costs substantially more than cached access. |
+| Real settlement validation | Import/evaluation tooling is implemented. Authentic anonymized deadlines, observations and reference-policy outcomes have not been supplied; synthetic examples cannot establish empirical validity. |
 | More advanced timing model | Separately calibrated predictive timing and fitted dependence remain extensions. |
 | Treasury/accounting expansion | Source booking debits and target receipt credits now have separate conserved cash ledgers. Rolling balances, counterparty receivable accounting and richer repayment policies remain. |
 | Securities delivery | Inventory shortages, partial settlement and contractual netting remain outside the model. |

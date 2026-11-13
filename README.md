@@ -55,6 +55,8 @@ uv run --no-sync python -m t1fx.cli --artifacts ./research-artifacts start
 | Model health | Inspect frozen model metrics, calibration and provenance |
 
 Each results page offers a next-step action. Help text, reference rates and technical evidence expand on demand. Funding opens with the budget form; **New experiment** returns to preparation. Displayed experiment amounts are rounded to cents; exports retain full precision. Trades initially load in deadline order while model forecasts are calculated.
+Dataset choices include a short identifier to distinguish releases with the same
+date, trade count and seed.
 
 The evaluation calendar on Trades changes the observation time within a saved simulation. It supports 38 named timezones and requires online time synchronization. It does not run a live market simulation.
 
@@ -82,6 +84,8 @@ Everything is stored in the chosen artifact directory, defaulting to `artifacts/
 | `timing_models/` | Timing distributions and frozen metrics |
 | `runs/` | Funding plans, saved rates, events, outcomes and metrics |
 | `experiments/` | Immutable experiment records linking datasets, models and runs |
+| `studies/`, `ood_studies/`, `research_designs/` | Research grids, frozen-model stress cohorts and their declared designs |
+| `external_validations/` | Locally supplied observations, frozen-model predictions and evaluation reports |
 | `jobs.sqlite3` | Durable job states, ownership and checkpoints |
 
 Timestamps are timezone-aware UTC. The engine uses integer minor currency units; API monetary fields use decimal strings where defined. Checksums protect immutable artifacts—do not edit generated bundles. JSON exports include resolved settings, seeds, model evaluation, provenance and artifact references; CSV exports contain policy metrics, including budget sensitivity when present.
@@ -101,6 +105,10 @@ confidence intervals; CSV retains exact per-policy outcomes. See the
 New studies explain whether timing shifts changed forecasts, cash shortfalls and
 reserve decisions. The [timing-sensitivity example](docs/timing-sensitivity-followup.md)
 includes verified results, negative cost findings and commands to reproduce them.
+The [operational and liquidity studies](docs/operational-stress-evidence.md) test
+changed synthetic conditions with frozen models. Researchers can also
+[evaluate externally supplied observations](docs/external-validation.md) through
+the CLI. The included example is synthetic; no bank-data validation is claimed.
 
 Use [workspace tools](docs/workspace.md) for verified backups, restore into a new
 directory, storage inventory and reference-aware artifact archiving. Existing
@@ -113,7 +121,10 @@ uv run --no-sync python -m t1fx.cli benchmark --dataset DATASET_ID --output benc
 ```
 
 Use an ID from dataset details. Measurements report first/warm reads and Python
-allocation peaks; they do not represent native solver peak memory. Current release
+allocation peaks. Add `--profile-training` to fit both models and record durations
+and process-lifetime peak resident memory on macOS/Linux. See the
+[20,000-trade capacity measurements](docs/performance-evidence.md), including the
+remaining cold-validation cost. Current release
 checks and remaining work are recorded in [release status](docs/delivery-status.md).
 
 ## Troubleshooting
@@ -148,7 +159,7 @@ npm run test:install --prefix frontend
 npm run test:e2e --prefix frontend
 ```
 
-Tests use frozen provider responses while exercising real generation, training and replay. Chromium, Firefox and WebKit tests start an isolated local server. Build the dashboard before running them.
+Tests use frozen provider responses while exercising real generation, training and replay. Chromium, Firefox and WebKit each use a separate temporary workspace and local server, so their generated data cannot interfere. Build the dashboard before running them.
 
 Standalone services remain available in separate terminals:
 

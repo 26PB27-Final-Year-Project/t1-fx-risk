@@ -416,7 +416,7 @@ test('eligibility fails closed while settings change or validation is unavailabl
   });
   await page.goto('/?tab=Experiments');
   await page.getByRole('combobox',{name:'Saved dataset',exact:true}).click();
-  await page.getByRole('option',{name:dataset.name,exact:true}).click();
+  await page.getByRole('option',{name:`${dataset.name} · ${dataset.dataset_id.slice(-6)}`,exact:true}).click();
   const compare=page.getByRole('button',{name:'Compare funding policies',exact:true});
   await expect(compare).toBeEnabled();
   await page.getByLabel('Funding budget (USD)',{exact:true}).fill('123');
@@ -774,6 +774,26 @@ test('model checks batch large catalogs and recover from incomplete responses',a
 });
 
 
+test('datasets with duplicate readable names remain distinguishable', async ({page}) => {
+  const datasets=['a','b'].map(s=>({dataset_id:'dataset-'+s.repeat(20),name:'200 trades · same dates · seed 42',summary:{trade_count:200},scenarios:[],configuration:{},outcome_balance:{}}));
+  await page.route('**/api/v1/workflow/catalog*',route=>route.fulfill({json:{datasets,risk_models:[],timing_models:[],experiments:[],errors:[]}}));
+  await page.goto('/?tab=Experiments');
+  const picker=page.getByRole('combobox',{name:'Saved dataset',exact:true});
+  await picker.click();
+  for(const d of datasets)await expect(page.getByRole('option',{name:`${d.name} · ${d.dataset_id.slice(-6)}`,exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByText('Research study · all held-out days',{exact:true}).click();
+  const first=page.getByRole('checkbox',{name:`${datasets[0].name} · aaaaaa`,exact:true});
+  const second=page.getByRole('checkbox',{name:`${datasets[1].name} · bbbbbb`,exact:true});
+  await second.check();
+  await expect(first).not.toBeChecked();
+  await expect(second).toBeChecked();
+  await page.reload();
+  await page.getByText('Research study · all held-out days',{exact:true}).click();
+  await expect(second).toBeChecked();
+  await expect(first).not.toBeChecked();
+});
+
 test('research study trains models, survives refresh and exports paired evidence', async ({page}) => {
   test.setTimeout(180000);
   const response=await page.request.post('/api/v1/workflow/jobs',{data:{kind:'generate',trade_count:200,trading_days:4},headers:{'Idempotency-Key':'browser-study-dataset'}});
@@ -785,7 +805,8 @@ test('research study trains models, survives refresh and exports paired evidence
   await page.getByText('Research study · all held-out days',{exact:true}).click();
   const section=page.locator('details').filter({has:page.locator('summary').filter({hasText:'Research study · all held-out days'})});
   const catalog=await (await page.request.get('/api/v1/workflow/catalog?include_models=false')).json();
-  await section.getByRole('checkbox',{name:catalog.datasets.find(d=>d.dataset_id===datasetId).name}).check();
+  const dataset=catalog.datasets.find(d=>d.dataset_id===datasetId);
+  await section.getByRole('checkbox',{name:`${dataset.name} · ${datasetId.slice(-6)}`,exact:true}).check();
   await page.getByLabel('Study budgets (USD)',{exact:true}).fill('0');
   await page.getByLabel('Forecast seeds',{exact:true}).fill('42');
   await page.getByLabel('Timing draws',{exact:true}).fill('5');

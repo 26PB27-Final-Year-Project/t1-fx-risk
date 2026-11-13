@@ -2,6 +2,11 @@
 
 Follow-up: the [completed timing-error and replay-cost grid](timing-cost-evidence.md)
 adds 135 comparisons and 675 verified policy results using the same datasets.
+The [near-deadline follow-up](timing-sensitivity-followup.md) tests sensitivity
+where timing changes can affect reserve decisions. The
+[operational/liquidity cohorts](operational-stress-evidence.md) add 30 comparisons
+with frozen source models. [Performance evidence](performance-evidence.md) records
+the subsequent optimization and successful training at 20,000 trades.
 
 Live historical reference FX was used for new, separately stored datasets.
 The study contains 3,000 synthetic trades over 30 generated trading days per seed
@@ -37,7 +42,8 @@ rates and bundles when reproducing exact results.
 
 ## Loading measurements
 
-Existing 10,000-trade dataset, macOS arm64, Python 3.11.16. Three instrumented reads:
+Historical baseline before the validation optimization: existing 10,000-trade
+dataset, macOS arm64, Python 3.11.16. Three instrumented reads:
 
 | Operation | First read (s) | Subsequent reads (s) | Peak Python allocations (MiB) |
 | --- | --- | --- | --- |

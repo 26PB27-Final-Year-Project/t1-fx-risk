@@ -47,7 +47,7 @@ were preserved. New live study artifacts are in `artifacts/release-study/`.
 | Item | Remaining work / reason |
 | --- | --- |
 | Fully verified calendar coverage | Route-specific INR FX calendar and subsequently published CAD/JPY years; domestic RTGS/public holidays cannot substitute for these. |
-| Complete research experiment suite | Timing-error and replay-cost grids are now implemented; broader out-of-distribution cohorts and empirical validation remain. |
+| Complete research experiment suite | Timing-error and replay-cost grids are implemented and the 135-comparison campaign is complete; broader out-of-distribution cohorts and empirical validation remain. |
 | Performance at all supported limits | Cold 10,000-trade full validation remains slower; maximum-size training/native solver RSS and large-catalog benchmarks remain. |
 | Real settlement validation | Requires anonymized real deadlines, receipts and outcomes; none were supplied. |
 | More advanced timing model | Separately calibrated predictive timing and fitted dependence remain extensions. |
@@ -75,3 +75,11 @@ assuming another browser has not created research outputs on the shared server.
 
 These additions do not complete the remaining advanced model, rolling treasury,
 securities, real-data, deployment or external verification items in the table.
+
+## Completed follow-up: timing-error and replay-cost evidence
+
+The [recorded campaign](timing-cost-evidence.md) completed 135 matched comparisons,
+675 policy rows and 45 interval estimates. All immutable runs and matched inputs
+were verified, and JSON/CSV exports were saved locally. The reproducible runner
+supports checkpoint retry and includes backend code identity in its job key.
+This completes that bounded research item, not the entire experiment suite.

@@ -20,11 +20,15 @@ replay costs are different quantities. Synthetic scores and bootstrap intervals
 cannot establish real-market accuracy.
 
 Remaining extensions: verified INR FX calendar; later published calendar coverage;
-separately calibrated timing classifier and fitted dependence; timing-error study;
-rolling multi-day treasury; complete two-currency FX ledgers; securities inventory,
+separately calibrated timing classifier and fitted dependence; broader operational
+and out-of-distribution studies; rolling multi-day treasury; full FX receivable
+accounting beyond the conserved source/target cash ledgers; securities inventory,
 partial settlement and netting; real custodian/settlement validation; public
 multi-user deployment, authentication and operations. These are not silently
 substituted into the existing financial model.
+
+The [timing-error and replay-cost study](timing-cost-evidence.md) is completed:
+135 matched comparisons across 15 synthetic episodes, with verified JSON/CSV outputs.
 
 See [delivery status](delivery-status.md) for checks on the current changes,
 [research studies](research-studies.md) for reproducible experiments, and

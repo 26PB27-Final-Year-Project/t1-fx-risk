@@ -1,5 +1,8 @@
 # Repeatable research studies
 
+See the [completed timing/cost campaign](timing-cost-evidence.md) for a reproducible
+command, exact configuration, measured results and local export paths.
+
 The dashboard's **Experiments → Research study** runs all held-out days from up to
 five saved datasets, with independent training for each dataset. Select datasets,
 USD budgets, forecast seeds, common-shock weights and timing draws. Forecast-error grids shift the saved timing distribution by -1440 to +1440 minutes without changing actual receipts. Replay-cost multipliers (0–10) scale bridge/late rates and whole-minor-unit route fees; they do not retune the LP planning surrogate. Each setting receives separate uncertainty estimates. The worker

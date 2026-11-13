@@ -1,5 +1,8 @@
 # Local research evidence — 13 November 2026
 
+Follow-up: the [completed timing-error and replay-cost grid](timing-cost-evidence.md)
+adds 135 comparisons and 675 verified policy results using the same datasets.
+
 Live historical reference FX was used for new, separately stored datasets.
 The study contains 3,000 synthetic trades over 30 generated trading days per seed
 (7, 42, 101), 15 held-out synthetic episodes, USD 0/15,000 budgets, shared-shock

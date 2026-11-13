@@ -275,6 +275,21 @@ def test_parquet_timestamp_conversion_preserves_microseconds_and_nulls(tmp_path)
     assert read_parquet(path, contract) == contract.normalize(rows)
 
 
+def test_normalized_parquet_comparison_preserves_canonical_float_identity():
+    from t1fx.table_contracts import Column, TableContract
+    contract = TableContract('float_values', (Column('schema_version', 'string'),
+        Column('split', 'string'), Column('id', 'int64'), Column('value', 'float64', True)), ('id',))
+    left = contract.normalize([{'schema_version': '1.0', 'split': 'train', 'id': i, 'value': v}
+                               for i, v in enumerate((0.0, -0.0, 1e-12, None))])
+    right = contract.normalize(left)
+    assert contract.same_normalized(left, right)
+    right[1]['value'] = 0.0
+    assert left == right  # Python equality alone would silently accept different canonical bytes.
+    assert digest(left) != digest(right)
+    assert not contract.same_normalized(left, right)
+    assert not contract.same_normalized(left, right[:-1])
+
+
 def test_jpy_settlement_uses_its_actual_minor_unit_exponent(config):
     from decimal import Decimal, ROUND_CEILING
     route=config.fx_routes[0].model_copy(update={'buy_currency':'JPY','sell_currency':'EUR'})

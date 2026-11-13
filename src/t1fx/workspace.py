@@ -18,7 +18,9 @@ def inventory(root):
     root = Path(root)
     return {name: {'files': sum(1 for p in (root/name).rglob('*') if p.is_file()),
                    'bytes': sum(p.stat().st_size for p in (root/name).rglob('*') if p.is_file())}
-            for name in ('datasets', 'models', 'timing_models', 'runs', 'experiments', 'studies', 'research', 'fx_cache')}
+            for name in ('datasets', 'models', 'timing_models', 'runs', 'experiments', 'studies',
+                         'research', 'research_designs', 'ood_studies', 'external_validations',
+                         'research_exports', 'fx_cache')}
 
 
 @contextmanager

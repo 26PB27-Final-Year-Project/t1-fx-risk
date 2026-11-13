@@ -6,7 +6,7 @@ import pytest
 
 from t1fx.jobs import JobStore, JobConflict
 from t1fx.storage import RunStore
-from t1fx.workspace import archive_artifact, backup, maintenance, restore
+from t1fx.workspace import archive_artifact, backup, inventory, maintenance, restore
 
 
 def test_backup_restore_and_reference_aware_archive(tmp_path):
@@ -19,11 +19,15 @@ def test_backup_restore_and_reference_aware_archive(tmp_path):
     assert blocked['references'] and not blocked['archived']
     assert not archive_artifact(root, 'run', reference)['archived']
     assert archive_artifact(root, 'run', reference, apply=True)['archived']
+    research = RunStore(root/'ood_studies').publish({'study.json': {'reference_runs': [run]}}, {})
+    assert inventory(root)['ood_studies']['files'] == 2
+    assert any('ood_studies/' in ref for ref in archive_artifact(root, 'run', run)['references'])
     target = tmp_path/'backup.zip'
     backup(root, target)
     destination = tmp_path/'restored'
     restore(target, destination)
     assert RunStore(destination).read(run, 'test.json') == {'value':12}
+    assert RunStore(destination/'ood_studies').read(research, 'study.json') == {'reference_runs': [run]}
     with jobs.connection() as db:
         assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     with pytest.raises(ValueError, match='new workspace'):

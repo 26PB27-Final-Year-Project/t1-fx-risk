@@ -79,6 +79,14 @@ def main(argv=None):
     benchmark.add_argument('--dataset', required=True)
     benchmark.add_argument('--repeats', type=int, default=3)
     benchmark.add_argument('--output', type=Path, required=True)
+    benchmark.add_argument('--profile-training', action='store_true',
+                           help='Also fit both models and measure duration/native process memory')
+    external_example = sub.add_parser('write-external-example', help='Export a synthetic example of the external-observation contract')
+    external_example.add_argument('--dataset', required=True)
+    external_example.add_argument('--output', type=Path, required=True)
+    external = sub.add_parser('evaluate-external', help='Evaluate declared observations using a frozen saved risk model')
+    external.add_argument('--input', type=Path, required=True)
+    external.add_argument('--model', required=True)
     maintenance = workspace.add_subparsers(dest='operation', required=True)
     maintenance.add_parser('inventory')
     backup = maintenance.add_parser('backup')
@@ -98,10 +106,31 @@ def main(argv=None):
     serve.add_argument("--port", type=int, default=8000)
     args = parser.parse_args(argv)
     store = RunStore(args.artifacts)
-    if args.command == 'benchmark':
+    if args.command in ('write-external-example', 'evaluate-external'):
+        from t1fx.external_validation import ExternalEvaluation, example_from_dataset, evaluate_external
+        try:
+            if args.command == 'write-external-example':
+                payload = example_from_dataset(args.artifacts, args.dataset)
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                with args.output.open('xb') as stream:
+                    stream.write(canonical_bytes(payload.model_dump(mode='json')))
+                result = {'example': str(args.output), 'origin': 'synthetic_example'}
+            else:
+                from datetime import datetime
+                from t1fx.online_clock import online_time
+                if args.input.stat().st_size > 100*1024*1024:
+                    raise ValueError('External input exceeds 100 MiB')
+                payload = ExternalEvaluation.model_validate_json(args.input.read_bytes())
+                result = evaluate_external(args.artifacts, args.model, payload,
+                    evaluated_at=datetime.fromisoformat(online_time()['utc_now']))
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
+    elif args.command == 'benchmark':
         from t1fx.benchmark import benchmark_dataset
         try:
-            result = benchmark_dataset(args.artifacts, args.dataset, args.repeats)
+            result = benchmark_dataset(args.artifacts, args.dataset, args.repeats,
+                                       profile_training=args.profile_training)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_bytes(canonical_bytes(result))
         except (ValueError, OSError) as exc:

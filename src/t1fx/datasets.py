@@ -36,6 +36,11 @@ def validate_tables(tables: dict[str, list[dict]]) -> dict:
         raise ValueError("Dataset must contain the complete table contract")
     for name, contract in TABLES.items():
         tables[name] = contract.normalize(tables[name])
+    return _validate_table_relations(tables)
+
+
+def _validate_table_relations(tables):
+    """Validate accounting and chronology after explicit column normalization."""
     trades = {row["trade_id"]: row for row in tables["trades"]}
     legs = {row["fx_leg_id"]: row for row in tables["fx_legs"]}
     outcomes = {row["trade_id"]: row for row in tables["outcomes"]}
@@ -329,10 +334,10 @@ def validate_dataset(root: Path, dataset_id: str, *, reuse_verified: bool = Fals
         if "parquet" in entry:
             if entry["parquet"] != f"{prefix}/{name}.parquet" or entry["parquet"] not in manifest["files"]:
                 raise ValueError("Unexpected Parquet path in manifest")
-            if digest(read_parquet(directory/entry["parquet"], contract)) != canonical_hash:
+            if not contract.same_normalized(rows, read_parquet(directory/entry["parquet"], contract)):
                 raise ValueError(f"Parquet contents differ from canonical data: {name}")
         tables[name] = rows
-    if validate_tables(tables) != manifest["summary"]:
+    if _validate_table_relations(tables) != manifest["summary"]:
         raise ValueError("Dataset summary does not match its tables")
     if digest(json.loads((directory/"resolved_config.json").read_text())) != manifest["identity"]["config_hash"]:
         raise ValueError("Dataset configuration identity mismatch")

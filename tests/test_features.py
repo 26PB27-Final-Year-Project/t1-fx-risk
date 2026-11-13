@@ -34,6 +34,29 @@ def test_history_is_point_in_time_and_smoothed_by_hand():
     assert feature_row(row | {'late_confirmation': True, 'settled_at': '2099-01-01'}, trade, history) == values
 
 
+def test_indexed_history_matches_dated_scan_with_duplicates_self_and_timezone_boundaries():
+    from datetime import UTC, datetime, timedelta
+    from t1fx.features import HistoryIndex, timestamp
+    rng = np.random.default_rng(42)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    history = [{'trade_id': f't{int(rng.integers(20))}',
+                'counterparty_id': f'cp{int(rng.integers(5))}',
+                'known_at': (start+timedelta(hours=int(rng.integers(100)))).isoformat(),
+                'failed': int(rng.integers(2))} for _ in range(250)]
+    # Deliberately repeat IDs and timestamps; historical rows are excluded by trade identity.
+    index = HistoryIndex(history[::-1])
+    for hour in range(101):
+        at = start+timedelta(hours=hour)
+        for trade_id, cp in [('t1', 'cp1'), ('new', 'cp3'), ('t2', 'new')]:
+            visible = [h for h in history if timestamp(h['known_at']) < at and h['trade_id'] != trade_id]
+            prior = sum(h['failed'] for h in visible)/len(visible) if visible else .5
+            peers = [h for h in visible if h['counterparty_id'] == cp]
+            assert index.features(trade_id, cp, at) == ((sum(h['failed'] for h in peers)+10*prior)/(len(peers)+10), len(peers))
+    boundary = HistoryIndex([{'trade_id': 'x', 'counterparty_id': 'cp',
+                             'known_at': '2026-01-01T05:30:00+05:30', 'failed': 1}])
+    assert boundary.features('new', 'cp', start) == (.5, 0)
+
+
 def test_wrong_policy_and_unavailable_trade_are_rejected():
     row, trade = observation()
     with pytest.raises(ValueError, match='reference-policy'):

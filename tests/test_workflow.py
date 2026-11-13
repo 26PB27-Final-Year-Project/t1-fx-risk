@@ -340,9 +340,9 @@ def test_comparison_checks_tables_once_but_rechecks_bytes(prepared, monkeypatch)
     root, out = prepared
     record = json.loads(export_record(root, out['experiment_id'], 'json'))
     datasets._VALIDATED.clear()
-    semantic = Mock(wraps=datasets.validate_tables)
+    semantic = Mock(wraps=datasets._validate_table_relations)
     hashes = Mock(wraps=datasets._hash_file)
-    monkeypatch.setattr(datasets, 'validate_tables', semantic)
+    monkeypatch.setattr(datasets, '_validate_table_relations', semantic)
     monkeypatch.setattr(datasets, '_hash_file', hashes)
     payload = record['configuration'] | {'kind': 'compare'}
     workflow.execute_job(root, payload, {'outputs':out}, lambda *_: None)

@@ -1,6 +1,8 @@
 """Versioned, observable features shared by training and saved-model inference."""
 
 from collections import Counter
+from collections import defaultdict
+from bisect import bisect_left
 from datetime import datetime
 import math
 
@@ -45,6 +47,47 @@ def as_snapshot(row):
     return Snapshot.model_validate(data)
 
 
+class HistoryIndex:
+    """Prefix counts over dated outcomes; lookup never includes equal/future timestamps."""
+
+    def __init__(self, history):
+        groups = defaultdict(list)
+        for item in history:
+            at = timestamp(item['known_at'])
+            failed = item['failed']
+            if type(failed) not in (bool, int) or failed not in (0, 1):
+                raise ValueError('History outcomes must be binary')
+            for key in (('all',), ('cp', item['counterparty_id']),
+                        ('trade', item['trade_id']),
+                        ('cp_trade', item['counterparty_id'], item['trade_id'])):
+                groups[key].append((at, failed))
+        self.groups = {}
+        for key, entries in groups.items():
+            entries.sort(key=lambda item: item[0])
+            prefix = [0]
+            for _, failed in entries:
+                prefix.append(prefix[-1] + failed)
+            self.groups[key] = ([at for at, _ in entries], prefix)
+
+    def before(self, key, as_of):
+        entry = self.groups.get(key)
+        if entry is None:
+            return 0, 0
+        times, prefix = entry
+        count = bisect_left(times, as_of)
+        return count, prefix[count]
+
+    def features(self, trade_id, counterparty_id, as_of):
+        count, failed = self.before(('all',), as_of)
+        own_count, own_failed = self.before(('trade', trade_id), as_of)
+        count, failed = count-own_count, failed-own_failed
+        prior = failed/count if count else 0.5
+        cp_count, cp_failed = self.before(('cp', counterparty_id), as_of)
+        own_count, own_failed = self.before(('cp_trade', counterparty_id, trade_id), as_of)
+        cp_count, cp_failed = cp_count-own_count, cp_failed-own_failed
+        return (cp_failed+10*prior)/(cp_count+10), cp_count
+
+
 def feature_row(row, trade, history):
     """History is never derived from future outcomes or simulation-truth columns."""
     snapshot = as_snapshot(row)
@@ -64,11 +107,8 @@ def feature_row(row, trade, history):
         raise ValueError('Trade is unavailable or snapshot is beyond the supported horizon')
     if snapshot.instruction_state not in STAGES or snapshot.ssi_status not in SSI:
         raise ValueError('Unsupported observable lifecycle state')
-    visible = [h for h in history if timestamp(h['known_at']) < snapshot.as_of
-               and h['trade_id'] != snapshot.trade_id]
-    prior = sum(h['failed'] for h in visible)/len(visible) if visible else 0.5
-    cp = [h for h in visible if h['counterparty_id'] == trade['counterparty_id']]
-    rate = (sum(h['failed'] for h in cp) + 10*prior)/(len(cp)+10)
+    index = history if isinstance(history, HistoryIndex) else HistoryIndex(history)
+    rate, cp_count = index.features(snapshot.trade_id, trade['counterparty_id'], snapshot.as_of)
     amount = trade['settlement_amount_minor']
     if type(amount) is not int or amount <= 0:
         raise ValueError('Trade notional must be positive integer minor units')
@@ -83,8 +123,8 @@ def feature_row(row, trade, history):
         *[float(snapshot.instruction_state == stage) for stage in STAGES],
         *[float(snapshot.ssi_status == state) for state in SSI],
         rate,
-        math.log1p(len(cp)),
-        float(not cp)
+        math.log1p(cp_count),
+        float(not cp_count)
     ]
     if not all(math.isfinite(value) for value in values):
         raise ValueError('Nonfinite model feature')
@@ -92,7 +132,8 @@ def feature_row(row, trade, history):
 
 
 def matrix(rows, trades, history):
-    return np.asarray([feature_row(row, trades[row['trade_id']], history) for row in rows],
+    index = HistoryIndex(history)
+    return np.asarray([feature_row(row, trades[row['trade_id']], index) for row in rows],
                       dtype=np.float64).reshape((-1, len(FEATURES)))
 
 

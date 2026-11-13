@@ -83,6 +83,18 @@ class TableContract:
                 "columns": [{"name": c.name, "kind": c.kind, "nullable": c.nullable}
                             for c in self.columns]}
 
+    def same_normalized(self, left: list[dict], right: list[dict]) -> bool:
+        """Exact normalized values, including JSON's distinction between ±0.0.
+
+        The canonical JSON hash is checked separately. Comparing normalized Arrow
+        values avoids serializing the entire second table solely to hash it.
+        """
+        if left != right:
+            return False
+        floating = [c.name for c in self.columns if c.kind == 'float64']
+        return all(a[name] is None or a[name].hex() == b[name].hex()
+                   for a, b in zip(left, right, strict=True) for name in floating)
+
 
 def columns(*definitions):
     return tuple(Column(*definition) for definition in definitions)

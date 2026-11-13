@@ -803,4 +803,9 @@ test('research study trains models, survives refresh and exports paired evidence
   expect(report.uncertainty).toHaveLength(20);
   expect(report.uncertainty[0].synthetic_episodes).toBe(1);
   expect(report.uncertainty[0].cost_saved.lower_95).toBeNull();
+  expect(report.timing_sensitivity.timing_tested_episodes).toBe(1);
+  await expect(page.getByRole('region',{name:'Timing sensitivity'})).toContainText('episodes tested across timing shifts');
+  for(const message of report.timing_sensitivity.messages){
+    await expect(page.getByRole('region',{name:'Timing sensitivity'})).toContainText(message);
+  }
 });

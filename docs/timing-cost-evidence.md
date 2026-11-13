@@ -3,6 +3,10 @@
 Completed locally on 13 November 2026. This is a synthetic research result, not
 validation against observed bank settlements.
 
+[Follow-up diagnosis and near-deadline cohort](timing-sensitivity-followup.md)
+now explain the flat result using saved LP requirements and provide a separate
+timing-sensitive experiment. The original study below remains unchanged.
+
 ## Frozen experiment
 
 - Study: `run-285b8d83b4fd457c02d5`.
@@ -40,8 +44,10 @@ Scenario-LP differences against no reserve, averaged across the 15 episodes:
 The saved forecast arrival draws changed in **15/15 episodes**, while the saved
 scenario-LP reserve allocations changed in **0/15**. Identical failure results
 therefore accompany unchanged reserve decisions on the same actual receipts.
-The study does not identify why those allocations were insensitive, demonstrate
-superiority over deterministic LP, or establish robustness on other data. Cost
+The original study alone did not identify why those allocations were insensitive;
+the linked follow-up now verifies that all receipt forecasts remained after their
+deadlines and the LP inputs were unchanged. Neither study demonstrates superiority
+over deterministic LP or establishes robustness on other data. Cost
 savings scale with the replay charges in this cohort. All five policies remain
 available in the exact CSV; the table selects one policy for readability only.
 

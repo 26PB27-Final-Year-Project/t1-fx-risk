@@ -98,6 +98,9 @@ completed stages for retry. Optional feature-group ablations refit models using
 training/tuning/calibration partitions only. Study JSON includes paired funding
 confidence intervals; CSV retains exact per-policy outcomes. See the
 [research protocol](docs/research-studies.md) before interpreting those intervals.
+New studies explain whether timing shifts changed forecasts, cash shortfalls and
+reserve decisions. The [timing-sensitivity example](docs/timing-sensitivity-followup.md)
+includes verified results, negative cost findings and commands to reproduce them.
 
 Use [workspace tools](docs/workspace.md) for verified backups, restore into a new
 directory, storage inventory and reference-aware artifact archiving. Existing

@@ -118,8 +118,11 @@ def _execute(root, request, checkpoint, progress):
         data = json.loads((Path(report['directory'])/'report.json').read_text())
         rows.extend(data['comparisons'])
         progress('Saved dataset study', outputs)
+    from t1fx.research_diagnostics import timing_sensitivity
+    progress('Checking timing sensitivity', outputs)
     record = {'kind': 'study', 'configuration': request.model_dump(mode='json'),
         'comparisons': rows, 'uncertainty': policy_uncertainty(rows), 'model_evaluation': evaluations,
+        'timing_sensitivity': timing_sensitivity(root, rows),
         'dataset_manifests': provenance, 'code_hash': _code_hash(),
         'reference_runs': sorted({r['run_id'] for r in rows}),
         'environment': RunStore(root).manifest(rows[0]['run_id'])['environment'],

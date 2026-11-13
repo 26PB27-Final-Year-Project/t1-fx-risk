@@ -83,3 +83,13 @@ The [recorded campaign](timing-cost-evidence.md) completed 135 matched compariso
 were verified, and JSON/CSV exports were saved locally. The reproducible runner
 supports checkpoint retry and includes backend code identity in its job key.
 This completes that bounded research item, not the entire experiment suite.
+
+## Timing-study diagnosis and verification follow-up
+
+[The follow-up](timing-sensitivity-followup.md) explains the original flat result
+from saved forecasts and unchanged LP inputs. A separately labelled near-deadline
+cohort completed another 135 comparisons / 675 policy rows; requirements and
+reserves changed in all 15 episodes. Negative cost findings are retained.
+Study verification now covers the full grid and all held-out episodes, metrics,
+deltas, intervals and valid partial fallbacks. The research UI shows the recorded
+diagnostics. Original default routes and immutable datasets were not rewritten.

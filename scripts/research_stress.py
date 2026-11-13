@@ -6,6 +6,7 @@ import argparse
 import json
 import time
 from collections import defaultdict
+from decimal import Decimal
 from itertools import product
 from pathlib import Path
 
@@ -37,10 +38,25 @@ def verify_results(root, study_id):
     studies.validate(study_id)
     record = studies.read(study_id, 'study.json')
     request = StudyRequest.model_validate(record['configuration'])
-    expected = set(product(request.timing_bias_minutes, request.cost_multipliers,
-                           ('fixed-0', 'fixed-0.5', 'fixed-1',
-                            'deterministic-lp-v1', 'scenario-lp-v1')))
-    groups, inputs, forecasts, allocations = defaultdict(set), {}, {}, defaultdict(set)
+    from t1fx.research_diagnostics import timing_sensitivity
+    from t1fx.research_metrics import policy_uncertainty
+    from t1fx.workflow import dataset_scenarios
+    expected = set(product(request.budgets, request.forecast_seeds,
+                           request.common_shock_weights, request.timing_bias_minutes,
+                           request.cost_multipliers, ('fixed-0', 'fixed-0.5', 'fixed-1',
+                                                     'deterministic-lp-v1', 'scenario-lp-v1')))
+    original_scenarios = {
+        (dataset_id, scenario.scenario_id): scenario.model_dump(mode='json')
+        for dataset_id in request.dataset_ids
+        for scenario in dataset_scenarios(root, dataset_id)[1]
+    }
+    def comparison_key(row):
+        return (row['dataset_id'], row['scenario_id'], row['budget_limit'],
+                row['forecast_seed'], row.get('common_shock_weight', .5),
+                row.get('timing_bias_minutes', 0), row.get('cost_multiplier', 1))
+    baselines = {comparison_key(row): row for row in record['comparisons']
+                 if row['policy_id'] == 'fixed-0'}
+    groups, inputs = defaultdict(set), {}
     def same(key, value):
         checksum = digest(value)
         if key in inputs and inputs[key] != checksum:
@@ -48,7 +64,15 @@ def verify_results(root, study_id):
         inputs[key] = checksum
     for row in record['comparisons']:
         episode = (row['dataset_id'], row['scenario_id'])
-        setting = (row['timing_bias_minutes'], row['cost_multiplier'], row['policy_id'])
+        if episode not in original_scenarios:
+            raise ValueError('Study contains an unrequested or non-test episode')
+        # Retain actual fallback identity in exports while checking requested policy coverage.
+        family = {'fallback-fixed-0.5': 'scenario-lp-v1',
+                  'deterministic-lp-v1-fallback-fixed-0.5': 'deterministic-lp-v1'}.get(
+                      row['policy_id'], row['policy_id'])
+        setting = (Decimal(row['budget_limit']), row['forecast_seed'],
+                   row.get('common_shock_weight', .5), row.get('timing_bias_minutes', 0),
+                   row.get('cost_multiplier', 1), family)
         if setting in groups[episode]:
             raise ValueError('Duplicate policy setting in episode')
         groups[episode].add(setting)
@@ -56,24 +80,51 @@ def verify_results(root, study_id):
         manifest = store.validate(run_id)
         if manifest['code_hash'] != record['code_hash']:
             raise ValueError('Run and study code provenance differ')
+        if (manifest['policy_id'] != row['policy_id']
+                or manifest['scenario_id'] != row['scenario_id']
+                or manifest.get('scenario_seed') != row['forecast_seed']
+                or manifest['common_shock_weight'] != row.get('common_shock_weight', .5)
+                or manifest.get('timing_bias_minutes', 0) != row.get('timing_bias_minutes', 0)
+                or manifest['scenario_count'] != request.scenario_count):
+            raise ValueError('Comparison row disagrees with run metadata')
+        metrics = store.read(run_id, 'metrics.json')
+        if any(row.get(k) != v for k, v in metrics.items()):
+            raise ValueError('Comparison row disagrees with replay metrics')
+        baseline = baselines.get(comparison_key(row))
+        if baseline is None:
+            raise ValueError('Incomplete stress grid: missing no-reserve baseline')
+        if (row['failures_avoided_vs_no_reserve'] != baseline['failed_count'] - row['failed_count']
+                or Decimal(row['cost_saved_vs_no_reserve']) !=
+                Decimal(baseline['total_cost']) - Decimal(row['total_cost'])):
+            raise ValueError('Policy differences do not match the no-reserve baseline')
         scenario = store.read(run_id, 'scenario.json')
-        scenario.pop('costs')  # Only this scenario field is intentionally stressed.
+        original = dict(original_scenarios[episode])
+        costs = original.pop('costs')
+        multiplier = Decimal(str(row.get('cost_multiplier', 1)))
+        stressed = scenario.pop('costs')
+        for key in ('annual_bridge_rate', 'daily_late_rate'):
+            if Decimal(stressed[key]) != Decimal(costs[key]) * multiplier:
+                raise ValueError('Replay cost multiplier disagrees with saved scenario')
+        if stressed['fallback_fee_minor'] != int(Decimal(costs['fallback_fee_minor']) * multiplier):
+            raise ValueError('Replay route fee disagrees with saved scenario')
+        if scenario != original:
+            raise ValueError('Study scenario differs from the saved held-out dataset')
         same((episode, 'scenario'), scenario)
         same((episode, 'rates'), store.read(run_id, 'fx_rates.json'))
-        same((episode, row['timing_bias_minutes'], 'draws'),
+        same((episode, row['forecast_seed'], row.get('common_shock_weight', .5),
+              row.get('timing_bias_minutes', 0), 'draws'),
              store.read(run_id, 'timing_forecasts.json'))
         if row['policy_id'] == 'fixed-0':
             same((episode, 'baseline_events'), store.read(run_id, 'events.json'))
-        if row['policy_id'] == 'scenario-lp-v1':
-            plan = store.read(run_id, 'funding_plan.json')
-            allocations[episode].add(digest([
-                (a['bucket'], a['incremental_reserve_minor']) for a in plan['allocations']]))
-            forecasts.setdefault(episode, set()).add(
-                digest(store.read(run_id, 'timing_forecasts.json')['arrivals']))
-    if not groups or any(settings != expected for settings in groups.values()):
+    if set(groups) != set(original_scenarios) or any(settings != expected for settings in groups.values()):
         raise ValueError('Incomplete stress grid')
-    if any(u['synthetic_episodes'] != len(groups) for u in record['uncertainty']):
-        raise ValueError('Interval sample size differs from episode count')
+    if sorted(record['reference_runs']) != sorted({r['run_id'] for r in record['comparisons']}):
+        raise ValueError('Study run references do not match its comparison rows')
+    if record['uncertainty'] != policy_uncertainty(record['comparisons']):
+        raise ValueError('Study intervals do not match its comparison rows')
+    diagnostics = timing_sensitivity(root, record['comparisons'])
+    if 'timing_sensitivity' in record and record['timing_sensitivity'] != diagnostics:
+        raise ValueError('Study timing diagnostics do not match the saved runs')
     # Exports sit beside, never inside, the immutable artifact bundles.
     directory = root / 'research_exports' / study_id
     directory.mkdir(parents=True, exist_ok=True)
@@ -86,8 +137,9 @@ def verify_results(root, study_id):
     return {'study_id': study_id, 'episodes': len(groups),
             'policy_rows': len(record['comparisons']),
             'validated_runs': len(record['reference_runs']),
-            'episodes_with_changed_forecast_draws': sum(len(v) > 1 for v in forecasts.values()),
-            'episodes_with_changed_scenario_lp_allocation': sum(len(v) > 1 for v in allocations.values()),
+            'episodes_with_changed_forecast_draws': diagnostics['changed_forecasts_episodes'],
+            'episodes_with_changed_scenario_lp_allocation': diagnostics['changed_allocations_episodes'],
+            'timing_sensitivity': diagnostics,
             'exports': str(directory)}
 
 

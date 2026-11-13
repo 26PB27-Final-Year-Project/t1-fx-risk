@@ -2,6 +2,8 @@
 
 See the [completed timing/cost campaign](timing-cost-evidence.md) for a reproducible
 command, exact configuration, measured results and local export paths.
+The [near-deadline follow-up](timing-sensitivity-followup.md) explains flat timing
+results and records a separate synthetic cohort with mixed receipt probabilities.
 
 The dashboard's **Experiments → Research study** runs all held-out days from up to
 five saved datasets, with independent training for each dataset. Select datasets,
@@ -13,6 +15,10 @@ successful models/comparisons. A changed code hash requires a new study.
 Download Study JSON for model evaluation, manifests, configuration, provenance and
 paired intervals. Study CSV contains exact per-policy outcomes and differences
 from no reserve. Immutable run references retain FX quotes and timing draws.
+New studies also save timing-sensitivity diagnostics, shown in the research view:
+whether timing shifts changed forecasts, cash deficits and reserve allocations.
+Other settings are held fixed for those checks. Identical results and solver
+fallbacks are described from saved evidence, not treated as proof of robustness.
 
 ## What the intervals mean
 

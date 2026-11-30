@@ -66,3 +66,46 @@ def test_restore_rejects_path_traversal_and_corrupt_files(tmp_path, name, checks
         restore(path, tmp_path/'restore')
     assert not (tmp_path/'restore').exists()
     assert not (tmp_path/'escape').exists()
+
+
+def test_workspace_maintenance_and_backup_close_sqlite_connections(tmp_path, monkeypatch):
+    import sqlite3
+
+    root = tmp_path/'workspace'
+    JobStore(root)
+    run = RunStore(root).publish({'test.json': {'value': 12}}, {})
+    opened = []
+    real_connect = sqlite3.connect
+
+    class TrackedConnection:
+        def __init__(self, conn):
+            self._conn = conn
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+            return self._conn.close()
+
+        def __enter__(self):
+            self._conn.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._conn.__exit__(*args)
+
+        def backup(self, target, *args, **kwargs):
+            return self._conn.backup(target._conn if isinstance(target, TrackedConnection) else target, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    def tracked_connect(*args, **kwargs):
+        wrapped = TrackedConnection(real_connect(*args, **kwargs))
+        opened.append(wrapped)
+        return wrapped
+
+    monkeypatch.setattr('t1fx.workspace.sqlite3.connect', tracked_connect)
+    backup(root, tmp_path/'backup.zip')
+    archive_artifact(root, 'run', run)
+    assert len(opened) == 5
+    assert all(conn.closed for conn in opened)

@@ -9,9 +9,16 @@ import sqlite3
 import tempfile
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from t1fx.storage import canonical_bytes
+
+
+@contextmanager
+def _sqlite_connection(path):
+    with closing(sqlite3.connect(path)) as db:
+        with db:
+            yield db
 
 
 def inventory(root):
@@ -37,7 +44,7 @@ def maintenance(root):
     try:
         db_path = root/'jobs.sqlite3'
         if db_path.exists():
-            with sqlite3.connect(db_path) as db:
+            with _sqlite_connection(db_path) as db:
                 # Any queued work could begin mutating files; stop/cancel it first.
                 active = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('QUEUED','RUNNING','CANCEL_REQUESTED')").fetchone()[0]
                 workers = db.execute('SELECT COUNT(*) FROM workers WHERE seen_at > ?', (time.time()-15,)).fetchone()[0]
@@ -68,7 +75,7 @@ def backup(root, destination):
                 source = path
                 if relative == 'jobs.sqlite3':
                     source = temporary/'jobs.sqlite3'
-                    with sqlite3.connect(path) as original, sqlite3.connect(source) as snapshot:
+                    with _sqlite_connection(path) as original, _sqlite_connection(source) as snapshot:
                         original.backup(snapshot)
                 raw = source.read_bytes()
                 hashes[relative] = hashlib.sha256(raw).hexdigest()
@@ -140,9 +147,9 @@ def archive_artifact(root, kind, artifact_id, *, apply=False):
             if path.is_symlink():
                 raise ValueError('Cannot safely scan workspace symlinks')
             if contains(json.loads(path.read_text())):
-                references.append(str(path.relative_to(root)))
+                references.append(path.relative_to(root).as_posix())
         if (root/'jobs.sqlite3').exists():
-            with sqlite3.connect(root/'jobs.sqlite3') as db:
+            with _sqlite_connection(root/'jobs.sqlite3') as db:
                 for job_id, request, result in db.execute('SELECT job_id, payload, result FROM jobs'):
                     if artifact_id in (request or '') or artifact_id in (result or ''):
                         references.append('job:'+job_id)

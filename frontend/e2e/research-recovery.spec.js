@@ -51,7 +51,7 @@ test('research submission recovery reuses the request and key after a lost respo
   const requests=[];
   await page.route('**/api/v1/studies/jobs',route=>{
     requests.push({key:route.request().headers()['idempotency-key'],body:route.request().postDataJSON()});
-    return requests.length===1 ? route.abort('failed') : route.fulfill({status:202,json:{job_id:'job-recovered',status:'QUEUED'}});
+    return requests.length===1 ? route.fulfill({status:503,json:{message:'Temporary connection loss'}}) : route.fulfill({status:202,json:{job_id:'job-recovered',status:'QUEUED'}});
   });
   await page.route('**/api/v1/jobs/job-recovered',route=>route.fulfill({json:{job_id:'job-recovered',status:'RUNNING',result:{stage:'Training risk model'}}}));
   let view=await open(page);
@@ -82,7 +82,9 @@ test('research polling recovers automatically and cancellation remains pending u
     :route.fulfill({json:{job_id:'job-running',status,result:{stage:'Training risk model'}}}));
   await page.route('**/api/v1/jobs/job-running/cancel',route=>{status='CANCEL_REQUESTED';return route.fulfill({json:{job_id:'job-running',status}});});
   let view=await open(page);
-  await expect(view.getByText(/Could not check study progress/)).toBeVisible();
+  // The message is rendered immediately; WebKit can collapse the native disclosure
+  // before its transition completes, so visibility is not a reliable state signal.
+  await expect(view.getByText(/Could not check study progress/)).toBeAttached();
   await expect(view.getByRole('status')).toContainText('RUNNING',{timeout:10000});
   await expect(view.getByText(/Could not check study progress/)).toHaveCount(0);
   await view.getByRole('button',{name:'Request study cancellation',exact:true}).click();

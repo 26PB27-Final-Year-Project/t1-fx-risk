@@ -187,7 +187,7 @@ test('sidebar icon loads and navigation stays within expanded, collapsed and mob
     symbols.push(await svg.innerHTML());
   }
   expect(new Set(symbols).size).toBe(5);
-  const icon = page.getByRole('img', {name:'T+1 Settlement app icon'});
+  const icon = page.getByRole('img', {name:'FX Risk Terminal icon'});
   await expect(icon).toBeVisible();
   await expect.poll(() => icon.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
   const favicon = await page.locator('link[rel="icon"]').getAttribute('href');
@@ -340,7 +340,9 @@ test('experiment job failures remain readable after refresh and offer retry', as
   await page.route('**/api/v1/workflow/jobs',route=>route.fulfill({status:202,contentType:'application/json',body:JSON.stringify(job)}));
   await page.route('**/api/v1/jobs/job-controlled-failure',route=>route.fulfill({contentType:'application/json',body:JSON.stringify(job)}));
   await page.goto('/?tab=Experiments');
+  const created=page.waitForRequest(request=>request.url().endsWith('/api/v1/workflow/jobs'));
   await page.getByRole('button',{name:'Create dataset',exact:true}).click();
+  await created;
   await expect(page.getByRole('region',{name:'Experiment job'})).toContainText('Provider unavailable');
   await page.reload();
   await expect(page.getByRole('button',{name:'Retry preparation',exact:true})).toBeVisible();
@@ -394,7 +396,9 @@ test('switching experiment records cannot mix old results and new exports', asyn
   await page.getByRole('option',{name:'Experiment 1 · aaaaaa',exact:true}).click();
   await requested;
   await picker.click();
+  const loaded=page.waitForResponse(response=>response.url().endsWith('/experiments/'+second));
   await page.getByRole('option',{name:'Experiment 2 · bbbbbb',exact:true}).click();
+  await loaded;
   const link=page.getByRole('link',{name:'Download experiment JSON',exact:true});
   await expect(link).toHaveAttribute('href',`/api/v1/workflow/experiments/${second}/export?format=json`);
   const oldResponse=page.waitForResponse(r=>r.url().endsWith('/experiments/'+first));
@@ -550,7 +554,7 @@ test('generation preview explains real deadlines and rejects invalid input', asy
 test('mobile workspace navigation and stage links remain usable in both themes', async ({page},testInfo) => {
   await page.setViewportSize({width:390,height:844});
   await page.goto('/?tab=Experiments');
-  const nav=page.getByRole('navigation',{name:'Workspace pages',exact:true});
+  const nav=page.getByRole('navigation',{name:'Dashboard pages',exact:true});
   await expect(nav).toBeVisible();
   for(const theme of ['Light','Dark']) {
     await page.getByRole('button',{name:theme+' theme',exact:true}).click();
@@ -558,7 +562,7 @@ test('mobile workspace navigation and stage links remain usable in both themes',
       const button=nav.getByRole('button',{name:'Go to '+tab,exact:true});
       await button.click();
       await expect(button).toHaveAttribute('aria-current','page');
-      await expect(page.locator('main')).toHaveAttribute('data-page',tab);
+      await expect(page.locator('#workspace-main')).toHaveAttribute('data-page',tab);
       expect(await nav.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight)).toBe(true);
       expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     }

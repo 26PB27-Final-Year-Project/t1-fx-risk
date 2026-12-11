@@ -6,7 +6,7 @@ import '@fontsource-variable/ibm-plex-sans';
 import '@fontsource/ibm-plex-mono/500.css';
 import './style.css';
 import './workspace.css';
-import settlementLogo from './assets/settlement-orbit-logo.png';
+import settlementLogo from './assets/settlement-flow-logo.png';
 import { RotateCw } from 'lucide-react';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -84,7 +84,9 @@ function App() {
     try {
       const data = await api<{items: Run[]}>('/runs'); if(sequence!==refreshSequence.current)return; setRuns(data.items);
       const selected = preferred && data.items.some(r=>r.run_id===preferred) ? preferred : undefined;
-      setRunId(current => selected || (data.items.some(r => r.run_id === current) ? current : data.items[0]?.run_id || '')); setError('');
+      setRunId(current => selected || (data.items.some(r => r.run_id === current) ? current : data.items[0]?.run_id || ''));
+      if (!data.items.length && tab !== 'Home') setTab('Experiments');
+      setError('');
     } catch (e) { if(sequence===refreshSequence.current)setError(String(e)); } finally { if(sequence===refreshSequence.current){setLoading(false);setRefreshing(false);} }
   }
   useEffect(() => { void refresh(); }, []);

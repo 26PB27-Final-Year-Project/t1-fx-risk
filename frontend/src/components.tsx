@@ -26,7 +26,7 @@ export function Icon({name, size = 18}: {name: string; size?: number}) {
 }
 export function ThemeControl() {
   const [theme, setTheme] = useState(() => {
-    try { const saved = localStorage.getItem('t1fx-theme'); return saved && ['light', 'dark', 'system'].includes(saved) ? saved : 'system'; } catch { return 'system'; }
+    try { const saved = localStorage.getItem('t1fx-theme'); return saved && ['light', 'dark', 'system'].includes(saved) ? saved : 'light'; } catch { return 'light'; }
   });
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');

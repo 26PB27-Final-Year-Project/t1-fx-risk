@@ -9,11 +9,10 @@ import platform
 import re
 import shutil
 import tempfile
-from collections import OrderedDict
-from threading import Lock
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import timedelta
 from pathlib import Path
+from threading import Lock
 
 from t1fx.generation import GenerationConfig, generate_dataset
 from t1fx.pipeline import _code_hash
@@ -51,7 +50,10 @@ def _validate_table_relations(tables):
     for name in ("snapshots", "outcomes", "injections"):
         for row in tables[name]:
             trade = trades.get(row["trade_id"])
-            if trade is None or (trade["scenario_id"], trade["split"]) != (row["scenario_id"], row["split"]):
+            if trade is None or (trade["scenario_id"], trade["split"]) != (
+                row["scenario_id"],
+                row["split"],
+            ):
                 raise ValueError(f"{name}: invalid trade reference or partition")
     snapshot_ids = {row["trade_id"] for row in tables["snapshots"]}
     if snapshot_ids != set(trades):
@@ -66,7 +68,10 @@ def _validate_table_relations(tables):
         if row["event_time"] > row["available_at"]:
             raise ValueError("Event available before occurrence")
         target = legs.get(row["fx_leg_id"]) if row["fx_leg_id"] else trades.get(row["trade_id"])
-        if target is None or (target["scenario_id"], target["split"]) != (row["scenario_id"], row["split"]):
+        if target is None or (target["scenario_id"], target["split"]) != (
+            row["scenario_id"],
+            row["split"],
+        ):
             raise ValueError("Event has an invalid target")
     sources = {(row["scenario_id"], row["source_id"]): row for row in tables["funding_sources"]}
     committed = Counter()
@@ -85,9 +90,12 @@ def _validate_table_relations(tables):
     for row in tables["cash_balances"]:
         key = (row["scenario_id"], row["cash_pool_id"], row["currency"])
         balances.add(key)
-        if row["opening_minor"]+movements[key] != row["closing_minor"] or row["closing_minor"] < 0:
+        if (
+            row["opening_minor"] + movements[key] != row["closing_minor"]
+            or row["closing_minor"] < 0
+        ):
             raise ValueError("Dataset cash conservation failed")
-    if set(movements)-balances:
+    if set(movements) - balances:
         raise ValueError("Posting references a missing cash pool")
     partitions = {}
     previous_label_horizon = None
@@ -100,16 +108,26 @@ def _validate_table_relations(tables):
         if previous_label_horizon and earliest <= previous_label_horizon:
             raise ValueError("Partition embargo does not allow previous labels to mature")
         previous_label_horizon = latest_label
-        partitions[split] = {"trade_count": len(subset), "first_execution_at": earliest,
-                             "last_label_known_at": latest_label}
-    failure_reasons = Counter(reason for row in outcomes.values() for reason in row["failure_reasons"])
+        partitions[split] = {
+            "trade_count": len(subset),
+            "first_execution_at": earliest,
+            "last_label_known_at": latest_label,
+        }
+    failure_reasons = Counter(
+        reason for row in outcomes.values() for reason in row["failure_reasons"]
+    )
     mechanisms = ("late_confirmation", "missed_fx_cutoff", "ssi_mismatch", "funding_stress")
     injection_counts = {mode: sum(row[mode] for row in tables["injections"]) for mode in mechanisms}
-    return {"trade_count": len(trades), "snapshot_count": len(tables["snapshots"]),
-            "failed_count": sum(row["missed_contractual_deadline"] for row in outcomes.values()),
-            "censored_count": sum(row["censored"] for row in outcomes.values()),
-            "failure_reasons": dict(failure_reasons), "injection_counts": injection_counts,
-            "partitions": partitions, "reference_policy_id": "fixed-0"}
+    return {
+        "trade_count": len(trades),
+        "snapshot_count": len(tables["snapshots"]),
+        "failed_count": sum(row["missed_contractual_deadline"] for row in outcomes.values()),
+        "censored_count": sum(row["censored"] for row in outcomes.values()),
+        "failure_reasons": dict(failure_reasons),
+        "injection_counts": injection_counts,
+        "partitions": partitions,
+        "reference_policy_id": "fixed-0",
+    }
 
 
 def build_tables(config: GenerationConfig):
@@ -118,12 +136,18 @@ def build_tables(config: GenerationConfig):
     for generated in generate_dataset(config):
         scenario = generated.scenario
         result = simulate(scenario)
-        base = {"schema_version": "1.0", "scenario_id": scenario.scenario_id, "split": generated.split}
+        base = {
+            "schema_version": "1.0",
+            "scenario_id": scenario.scenario_id,
+            "split": generated.split,
+        }
 
-        def append(name, row):
+        def append(name, row, base=base):
             # Select declared columns; generator truth never enters public schemas.
             values = {**row, **base}
-            tables[name].append({column.name: values[column.name] for column in TABLES[name].columns})
+            tables[name].append(
+                {column.name: values[column.name] for column in TABLES[name].columns}
+            )
 
         for trade in scenario.trades:
             append("trades", flatten(trade))
@@ -136,12 +160,17 @@ def build_tables(config: GenerationConfig):
         for posting in result.ledger.postings.values():
             append("postings", flatten(posting))
         for opening in scenario.opening_cash:
-            append("cash_balances", {"cash_pool_id": opening.bucket.cash_pool_id,
-                                     "currency": opening.bucket.currency,
-                                     "opening_minor": opening.amount_minor,
-                                     "closing_minor": result.ledger.balances[opening.bucket]})
+            append(
+                "cash_balances",
+                {
+                    "cash_pool_id": opening.bucket.cash_pool_id,
+                    "currency": opening.bucket.currency,
+                    "opening_minor": opening.amount_minor,
+                    "closing_minor": result.ledger.balances[opening.bucket],
+                },
+            )
         # Both views use the same observable-state builder as the API's reference replay.
-        eod = min(trade.affirmation_cutoff_at for trade in scenario.trades)-timedelta(hours=2)
+        eod = min(trade.affirmation_cutoff_at for trade in scenario.trades) - timedelta(hours=2)
         for as_of in (eod, scenario.decision_at):
             for snapshot in build_snapshots(result, as_of):
                 append("snapshots", {**flatten(snapshot), "reference_policy_id": "fixed-0"})
@@ -161,7 +190,7 @@ def build_tables(config: GenerationConfig):
 def _hash_file(path: Path) -> str:
     hasher = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024*1024), b""):
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             hasher.update(chunk)
     return hasher.hexdigest()
 
@@ -169,10 +198,42 @@ def _hash_file(path: Path) -> str:
 def _directory(root: Path, dataset_id: str) -> Path:
     if not re.fullmatch(r"dataset-[0-9a-f]{20}", dataset_id):
         raise ValueError("Invalid dataset ID")
-    return root/"datasets"/dataset_id
+    return root / "datasets" / dataset_id
 
 
-def publish_dataset(root, tables, scenarios, config, report, provenance, output_format="auto") -> dict:
+def catalog_metadata(config: dict, report: dict, scenarios: dict, tables: dict) -> dict:
+    """Small, non-authoritative data needed to render a dataset picker.
+
+    It deliberately contains no table rows.  Full checksum and semantic
+    validation stays on the execution path in ``validate_dataset``.
+    """
+    rows = []
+    held_out = {row["scenario_id"] for row in tables["trades"] if row["split"] == "test"}
+    for scenario_id in sorted(held_out):
+        scenario = scenarios[scenario_id]
+        trades = scenario["trades"]
+        rows.append(
+            {
+                "scenario_id": scenario_id,
+                "decision_at": scenario["decision_at"],
+                "deadline_at": max(trade["contractual_deadline_at"] for trade in trades),
+                "ends_at": scenario["ends_at"],
+                "name": f"{trades[0]['executed_at'][:10]} · {len(trades)} trades · USD",
+                "currency": "USD",
+            }
+        )
+    return {
+        "dataset_id": None,
+        "name": f"{report['trade_count']} trades · {config['start_date']} · seed {config['seed']}",
+        "summary": report,
+        "configuration": config,
+        "scenarios": rows,
+    }
+
+
+def publish_dataset(
+    root, tables, scenarios, config, report, provenance, output_format="auto"
+) -> dict:
     if output_format not in {"auto", "json", "both"}:
         raise ValueError("Dataset format must be auto, json, or both")
     available = importlib.util.find_spec("pyarrow") is not None
@@ -181,11 +242,16 @@ def publish_dataset(root, tables, scenarios, config, report, provenance, output_
         raise RuntimeError("PyArrow is unavailable. Install .[parquet], or select --format json")
     schemas = {name: contract.description() for name, contract in TABLES.items()}
     table_hashes = {name: digest(rows) for name, rows in tables.items()}
-    identity = {"config_hash": digest(config), "schema_hash": digest(schemas),
-                "table_hashes": table_hashes, "scenario_hash": digest(scenarios),
-                "report_hash": digest(report), "provenance": provenance,
-                "formats": ["json", "parquet"] if parquet else ["json"],
-                "parquet_writer_version": importlib.metadata.version("pyarrow") if parquet else None}
+    identity = {
+        "config_hash": digest(config),
+        "schema_hash": digest(schemas),
+        "table_hashes": table_hashes,
+        "scenario_hash": digest(scenarios),
+        "report_hash": digest(report),
+        "provenance": provenance,
+        "formats": ["json", "parquet"] if parquet else ["json"],
+        "parquet_writer_version": importlib.metadata.version("pyarrow") if parquet else None,
+    }
     dataset_id = f"dataset-{digest(identity)[:20]}"
     target = _directory(root, dataset_id)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -195,7 +261,7 @@ def publish_dataset(root, tables, scenarios, config, report, provenance, output_
     files, table_entries = {}, {}
 
     def json_file(name, value):
-        path = staging/name
+        path = staging / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(canonical_bytes(value))
         files[name] = _hash_file(path)
@@ -210,15 +276,19 @@ def publish_dataset(root, tables, scenarios, config, report, provenance, output_
             directory = "simulation_truth" if contract.private else "tables"
             filename = f"{directory}/{name}.json"
             json_file(filename, tables[name])
-            table_entries[name] = {"rows": len(tables[name]), "canonical_sha256": table_hashes[name],
-                                   "json": filename, "private": contract.private}
+            table_entries[name] = {
+                "rows": len(tables[name]),
+                "canonical_sha256": table_hashes[name],
+                "json": filename,
+                "private": contract.private,
+            }
             if parquet:
                 parquet_name = f"{directory}/{name}.parquet"
-                write_parquet(staging/parquet_name, contract, tables[name])
+                write_parquet(staging / parquet_name, contract, tables[name])
                 # Check the actual round trip before publishing an immutable release.
-                if digest(read_parquet(staging/parquet_name, contract)) != table_hashes[name]:
+                if digest(read_parquet(staging / parquet_name, contract)) != table_hashes[name]:
                     raise ValueError(f"Parquet round trip changed {name}")
-                files[parquet_name] = _hash_file(staging/parquet_name)
+                files[parquet_name] = _hash_file(staging / parquet_name)
                 table_entries[name]["parquet"] = parquet_name
         card = (
             f"# Dataset {dataset_id}\n\nSynthetic research data; not observed market activity.\n\n"
@@ -239,12 +309,22 @@ def publish_dataset(root, tables, scenarios, config, report, provenance, output_
             "on the recorded PyArrow version. See resolved_config.json and validation.json for rates, "
             "partition counts and mechanism counts.\n"
         )
-        (staging/"data-card.md").write_text(card)
-        files["data-card.md"] = _hash_file(staging/"data-card.md")
-        manifest = {"schema_version": "1.0", "dataset_id": dataset_id, "status": "SUCCEEDED",
-                    "identity": identity, "files": files, "tables": table_entries,
-                    "summary": report, "parquet_status": "written" if parquet else "not_exported"}
-        (staging/"manifest.json").write_bytes(canonical_bytes(manifest))
+        (staging / "data-card.md").write_text(card)
+        files["data-card.md"] = _hash_file(staging / "data-card.md")
+        catalog = catalog_metadata(config, report, scenarios, tables)
+        catalog["dataset_id"] = dataset_id
+        manifest = {
+            "schema_version": "1.0",
+            "dataset_id": dataset_id,
+            "status": "SUCCEEDED",
+            "identity": identity,
+            "files": files,
+            "tables": table_entries,
+            "summary": report,
+            "catalog": catalog,
+            "parquet_status": "written" if parquet else "not_exported",
+        }
+        (staging / "manifest.json").write_bytes(canonical_bytes(manifest))
         try:
             os.rename(staging, target)
         except OSError:
@@ -269,10 +349,13 @@ def dataset_manifest(root: Path, dataset_id: str) -> dict:
     Browsing is not training eligibility: execution must call validate_dataset.
     """
     directory = _directory(root, dataset_id)
-    manifest = json.loads((directory/"manifest.json").read_text())
-    if (manifest.get("dataset_id") != dataset_id or manifest.get("status") != "SUCCEEDED"
-            or manifest.get("schema_version") != "1.0"
-            or f"dataset-{digest(manifest['identity'])[:20]}" != dataset_id):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    if (
+        manifest.get("dataset_id") != dataset_id
+        or manifest.get("status") != "SUCCEEDED"
+        or manifest.get("schema_version") != "1.0"
+        or f"dataset-{digest(manifest['identity'])[:20]}" != dataset_id
+    ):
         raise ValueError("Dataset manifest identity mismatch")
     formats = manifest["identity"]["formats"]
     if formats not in (["json"], ["json", "parquet"]):
@@ -280,11 +363,15 @@ def dataset_manifest(root: Path, dataset_id: str) -> dict:
     parquet = "parquet" in formats
     if manifest.get("parquet_status") != ("written" if parquet else "not_exported"):
         raise ValueError("Dataset format status mismatch")
-    if set(manifest["tables"]) != set(TABLES) or set(manifest["identity"]["table_hashes"]) != set(TABLES):
+    if set(manifest["tables"]) != set(TABLES) or set(manifest["identity"]["table_hashes"]) != set(
+        TABLES
+    ):
         raise ValueError("Dataset table set mismatch")
-    if not {"resolved_config.json", "schemas.json", "validation.json", "data-card.md"} <= set(manifest["files"]):
+    if not {"resolved_config.json", "schemas.json", "validation.json", "data-card.md"} <= set(
+        manifest["files"]
+    ):
         raise ValueError("Dataset metadata files missing")
-    scenario_files = {f"scenarios/{path.name}" for path in (directory/"scenarios").glob("*.json")}
+    scenario_files = {f"scenarios/{path.name}" for path in (directory / "scenarios").glob("*.json")}
     declared_scenarios = {name for name in manifest["files"] if name.startswith("scenarios/")}
     if not scenario_files or scenario_files != declared_scenarios:
         raise ValueError("Dataset scenario files must exactly match manifest checksum entries")
@@ -294,24 +381,51 @@ def dataset_manifest(root: Path, dataset_id: str) -> dict:
         if entry["json"] != f"{prefix}/{name}.json" or entry["json"] not in manifest["files"]:
             raise ValueError("Unexpected table path in manifest")
     for name, checksum in manifest["files"].items():
-        path = directory/name
+        path = directory / name
         if not path.resolve().is_relative_to(directory.resolve()):
             raise ValueError("Artifact path escapes dataset directory")
         if not path.is_file() or _hash_file(path) != checksum:
             raise ValueError(f"Dataset checksum mismatch: {name}")
-    for name, identity_key in (("resolved_config.json", "config_hash"), ("schemas.json", "schema_hash")):
-        if digest(json.loads((directory/name).read_text())) != manifest["identity"][identity_key]:
+    for name, identity_key in (
+        ("resolved_config.json", "config_hash"),
+        ("schemas.json", "schema_hash"),
+    ):
+        if digest(json.loads((directory / name).read_text())) != manifest["identity"][identity_key]:
             raise ValueError("Dataset metadata identity mismatch")
     if digest(manifest["summary"]) != manifest["identity"]["report_hash"]:
         raise ValueError("Dataset report identity mismatch")
     return manifest
 
 
+def dataset_catalog_manifest(root: Path, dataset_id: str) -> dict:
+    """Read manifest display metadata without loading or hashing data tables.
+
+    This is intentionally not an integrity gate.  Dataset selection is cheap;
+    validation, training, and replay always use ``validate_dataset``.
+    """
+    directory = _directory(root, dataset_id)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    if (
+        manifest.get("dataset_id") != dataset_id
+        or manifest.get("status") != "SUCCEEDED"
+        or manifest.get("schema_version") != "1.0"
+        or f"dataset-{digest(manifest['identity'])[:20]}" != dataset_id
+    ):
+        raise ValueError("Dataset manifest identity mismatch")
+    catalog = manifest.get("catalog")
+    if not isinstance(catalog, dict) or catalog.get("dataset_id") != dataset_id:
+        raise ValueError("Dataset catalog metadata is unavailable")
+    required = {"name", "summary", "configuration", "scenarios"}
+    if not required <= set(catalog) or not isinstance(catalog["scenarios"], list):
+        raise ValueError("Dataset catalog metadata is malformed")
+    return catalog
+
+
 def validate_dataset(root: Path, dataset_id: str, *, reuse_verified: bool = False) -> dict:
     directory = _directory(root, dataset_id)
     manifest = dataset_manifest(root, dataset_id)
     parquet = "parquet" in manifest["identity"]["formats"]
-    scenario_names = tuple(sorted(path.name for path in (directory/'scenarios').glob('*.json')))
+    scenario_names = tuple(sorted(path.name for path in (directory / "scenarios").glob("*.json")))
     cache_key = (str(directory.resolve()), digest(manifest), scenario_names)
     if reuse_verified:
         with _VALIDATED_LOCK:
@@ -326,29 +440,45 @@ def validate_dataset(root: Path, dataset_id: str, *, reuse_verified: bool = Fals
         prefix = "simulation_truth" if contract.private else "tables"
         if entry["json"] != f"{prefix}/{name}.json" or entry["json"] not in manifest["files"]:
             raise ValueError("Unexpected table path in manifest")
-        rows = contract.normalize(json.loads((directory/entry["json"]).read_text()))
+        rows = contract.normalize(json.loads((directory / entry["json"]).read_text()))
         canonical_hash = digest(rows)
-        if (canonical_hash != manifest["identity"]["table_hashes"][name]
-                or canonical_hash != entry["canonical_sha256"] or len(rows) != entry["rows"]):
+        if (
+            canonical_hash != manifest["identity"]["table_hashes"][name]
+            or canonical_hash != entry["canonical_sha256"]
+            or len(rows) != entry["rows"]
+        ):
             raise ValueError(f"Dataset table identity mismatch: {name}")
         if "parquet" in entry:
-            if entry["parquet"] != f"{prefix}/{name}.parquet" or entry["parquet"] not in manifest["files"]:
+            if (
+                entry["parquet"] != f"{prefix}/{name}.parquet"
+                or entry["parquet"] not in manifest["files"]
+            ):
                 raise ValueError("Unexpected Parquet path in manifest")
-            if not contract.same_normalized(rows, read_parquet(directory/entry["parquet"], contract)):
+            if not contract.same_normalized(
+                rows, read_parquet(directory / entry["parquet"], contract)
+            ):
                 raise ValueError(f"Parquet contents differ from canonical data: {name}")
         tables[name] = rows
     if _validate_table_relations(tables) != manifest["summary"]:
         raise ValueError("Dataset summary does not match its tables")
-    if digest(json.loads((directory/"resolved_config.json").read_text())) != manifest["identity"]["config_hash"]:
+    if (
+        digest(json.loads((directory / "resolved_config.json").read_text()))
+        != manifest["identity"]["config_hash"]
+    ):
         raise ValueError("Dataset configuration identity mismatch")
-    if digest(json.loads((directory/"schemas.json").read_text())) != manifest["identity"]["schema_hash"]:
+    if (
+        digest(json.loads((directory / "schemas.json").read_text()))
+        != manifest["identity"]["schema_hash"]
+    ):
         raise ValueError("Dataset schema identity mismatch")
-    scenarios = {path.stem: json.loads(path.read_text()) for path in (directory/"scenarios").glob("*.json")}
+    scenarios = {
+        path.stem: json.loads(path.read_text()) for path in (directory / "scenarios").glob("*.json")
+    }
     if digest(scenarios) != manifest["identity"]["scenario_hash"]:
         raise ValueError("Dataset scenarios do not match their identity")
     if digest(manifest["summary"]) != manifest["identity"]["report_hash"]:
         raise ValueError("Dataset report identity mismatch")
-    if json.loads((directory/"validation.json").read_text()) != manifest["summary"]:
+    if json.loads((directory / "validation.json").read_text()) != manifest["summary"]:
         raise ValueError("Dataset validation report mismatch")
     if reuse_verified:
         with _VALIDATED_LOCK:
@@ -363,25 +493,41 @@ def generate_release(config: GenerationConfig, root: Path, output_format="auto")
     if output_format == "both" and importlib.util.find_spec("pyarrow") is None:
         raise RuntimeError("PyArrow is unavailable. Install .[parquet], or select --format json")
     from t1fx.generation import FX_CACHE
-    token = FX_CACHE.set(Path(root)/"fx_cache")
+
+    token = FX_CACHE.set(Path(root) / "fx_cache")
     try:
         tables, scenarios, report = build_tables(config)
     finally:
         FX_CACHE.reset(token)
-    provenance = {"generator_version": "seeded-v1", "code_hash": _code_hash(),
-                  "python": platform.python_version(),
-                  "numpy": importlib.metadata.version("numpy"),
-                  "pydantic": importlib.metadata.version("pydantic")}
-    return publish_dataset(root, tables, scenarios, config.model_dump(mode="json"), report,
-                           provenance, output_format)
+    provenance = {
+        "generator_version": "seeded-v1",
+        "code_hash": _code_hash(),
+        "python": platform.python_version(),
+        "numpy": importlib.metadata.version("numpy"),
+        "pydantic": importlib.metadata.version("pydantic"),
+    }
+    return publish_dataset(
+        root, tables, scenarios, config.model_dump(mode="json"), report, provenance, output_format
+    )
 
 
 def export_parquet(root: Path, dataset_id: str) -> dict:
     original = validate_dataset(root, dataset_id)
     directory = _directory(root, dataset_id)
-    tables = {name: json.loads((directory/entry["json"]).read_text())
-              for name, entry in original["tables"].items()}
-    scenarios = {path.stem: json.loads(path.read_text()) for path in (directory/"scenarios").glob("*.json")}
-    config = json.loads((directory/"resolved_config.json").read_text())
-    return publish_dataset(root, tables, scenarios, config, original["summary"],
-                           original["identity"]["provenance"], "both")
+    tables = {
+        name: json.loads((directory / entry["json"]).read_text())
+        for name, entry in original["tables"].items()
+    }
+    scenarios = {
+        path.stem: json.loads(path.read_text()) for path in (directory / "scenarios").glob("*.json")
+    }
+    config = json.loads((directory / "resolved_config.json").read_text())
+    return publish_dataset(
+        root,
+        tables,
+        scenarios,
+        config,
+        original["summary"],
+        original["identity"]["provenance"],
+        "both",
+    )

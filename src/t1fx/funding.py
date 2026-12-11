@@ -96,15 +96,25 @@ def _capacity(requirement: Requirement) -> int:
 def _make_plan(problem, amounts, policy_id, status, reason=None, marginal=None):
     budget = whole(problem.budget_minor, problem.base_currency)
     # Exact Decimal validation protects the shared budget after floating-point conversion.
-    used = sum((whole(a, r.bucket.currency) * r.base_per_currency
-                for a, r in zip(amounts, problem.requirements, strict=True)), Decimal(0))
+    used = sum(
+        (
+            whole(a, r.bucket.currency) * r.base_per_currency
+            for a, r in zip(amounts, problem.requirements, strict=True)
+        ),
+        Decimal(0),
+    )
     if used > budget:
         for index in reversed(range(len(amounts))):
             requirement = problem.requirements[index]
             minor_value = whole(1, requirement.bucket.currency) * requirement.base_per_currency
-            remove = min(amounts[index], int(((used-budget)/minor_value).to_integral_value(
-                rounding=ROUND_CEILING,
-            )))
+            remove = min(
+                amounts[index],
+                int(
+                    ((used - budget) / minor_value).to_integral_value(
+                        rounding=ROUND_CEILING,
+                    )
+                ),
+            )
             amounts[index] -= remove
             used -= remove * minor_value
             if used <= budget:
@@ -113,27 +123,52 @@ def _make_plan(problem, amounts, policy_id, status, reason=None, marginal=None):
     for amount, requirement in zip(amounts, problem.requirements, strict=True):
         if not 0 <= amount <= _capacity(requirement):
             raise ValueError("Funding allocation violates its bucket capacity")
-        shortfalls = tuple(max(0, demand-amount) for demand in requirement.scenario_amounts_minor)
-        expected = sum((prob * gap for prob, gap in zip(
-            problem.probabilities, shortfalls, strict=True,
-        )), Decimal(0))
-        allocations.append(Allocation(
-            bucket=requirement.bucket, incremental_reserve_minor=amount,
-            scenario_shortfalls_minor=shortfalls, expected_shortfall_minor=expected,
-            driver_trade_ids=requirement.driver_trade_ids,
-        ))
-        holding += (whole(amount, requirement.bucket.currency) * requirement.base_per_currency
-                    * requirement.holding_coefficient)
-        shortfall_cost += (expected.scaleb(-CURRENCY_EXPONENT[requirement.bucket.currency])
-                           * requirement.base_per_currency * requirement.shortfall_coefficient)
+        shortfalls = tuple(max(0, demand - amount) for demand in requirement.scenario_amounts_minor)
+        expected = sum(
+            (
+                prob * gap
+                for prob, gap in zip(
+                    problem.probabilities,
+                    shortfalls,
+                    strict=True,
+                )
+            ),
+            Decimal(0),
+        )
+        allocations.append(
+            Allocation(
+                bucket=requirement.bucket,
+                incremental_reserve_minor=amount,
+                scenario_shortfalls_minor=shortfalls,
+                expected_shortfall_minor=expected,
+                driver_trade_ids=requirement.driver_trade_ids,
+            )
+        )
+        holding += (
+            whole(amount, requirement.bucket.currency)
+            * requirement.base_per_currency
+            * requirement.holding_coefficient
+        )
+        shortfall_cost += (
+            expected.scaleb(-CURRENCY_EXPONENT[requirement.bucket.currency])
+            * requirement.base_per_currency
+            * requirement.shortfall_coefficient
+        )
     input_hash = fingerprint(problem)
     plan_hash = hashlib.sha256(f"{input_hash}:{policy_id}:{amounts}".encode()).hexdigest()[:16]
     return FundingPlan(
-        plan_id=f"plan-{plan_hash}", input_hash=input_hash, policy_id=policy_id, status=status,
-        fallback_used=reason is not None, failure_reason=reason,
-        base_currency=problem.base_currency, allocations=tuple(allocations),
-        budget_used_base=used, expected_holding_cost_base=holding,
-        expected_shortfall_cost_base=shortfall_cost, expected_cost_base=holding+shortfall_cost,
+        plan_id=f"plan-{plan_hash}",
+        input_hash=input_hash,
+        policy_id=policy_id,
+        status=status,
+        fallback_used=reason is not None,
+        failure_reason=reason,
+        base_currency=problem.base_currency,
+        allocations=tuple(allocations),
+        budget_used_base=used,
+        expected_holding_cost_base=holding,
+        expected_shortfall_cost_base=shortfall_cost,
+        expected_cost_base=holding + shortfall_cost,
         liquidity_marginal_value=marginal,
     )
 
@@ -141,14 +176,23 @@ def _make_plan(problem, amounts, policy_id, status, reason=None, marginal=None):
 def fixed_percentage(problem: FundingProblem, fraction: Decimal) -> FundingPlan:
     if not fraction.is_finite() or not 0 <= fraction <= 1:
         raise ValueError("Funding fraction must lie between zero and one")
-    amounts = [int((Decimal(_capacity(r))*fraction).to_integral_value(rounding=ROUND_FLOOR))
-               for r in problem.requirements]
-    total = sum((whole(a, r.bucket.currency)*r.base_per_currency
-                 for a, r in zip(amounts, problem.requirements, strict=True)), Decimal(0))
+    amounts = [
+        int((Decimal(_capacity(r)) * fraction).to_integral_value(rounding=ROUND_FLOOR))
+        for r in problem.requirements
+    ]
+    total = sum(
+        (
+            whole(a, r.bucket.currency) * r.base_per_currency
+            for a, r in zip(amounts, problem.requirements, strict=True)
+        ),
+        Decimal(0),
+    )
     budget = whole(problem.budget_minor, problem.base_currency)
     if total > budget:
-        amounts = [int((Decimal(a)*budget/total).to_integral_value(rounding=ROUND_FLOOR))
-                   for a in amounts]
+        amounts = [
+            int((Decimal(a) * budget / total).to_integral_value(rounding=ROUND_FLOOR))
+            for a in amounts
+        ]
     return _make_plan(problem, amounts, f"fixed-{fraction.normalize()}", "BASELINE")
 
 
@@ -162,10 +206,12 @@ def optimize(problem: FundingProblem, *, policy_id: str = "scenario-lp-v1") -> F
         return _make_plan(problem, [], policy_id, "OPTIMAL", marginal=0.0)
     # x[0:n], then one shortfall per bucket/scenario. Amounts in whole currency units.
     if n * scenarios > 250_000:
-        raise ValueError("Funding problem exceeds 250,000 pool/scenario combinations; reduce scenario count or cash pools")
-    objective = np.zeros(n + n*scenarios)
-    constraints = lil_matrix((n*scenarios+1, len(objective)), dtype=float)
-    rhs = np.zeros(n*scenarios+1)
+        raise ValueError(
+            "Funding problem exceeds 250,000 pool/scenario combinations; reduce scenario count or cash pools"
+        )
+    objective = np.zeros(n + n * scenarios)
+    constraints = lil_matrix((n * scenarios + 1, len(objective)), dtype=float)
+    rhs = np.zeros(n * scenarios + 1)
     bounds = []
     for b, requirement in enumerate(problem.requirements):
         value = float(requirement.base_per_currency)
@@ -173,37 +219,56 @@ def optimize(problem: FundingProblem, *, policy_id: str = "scenario-lp-v1") -> F
         constraints[-1, b] = value
         bounds.append((0, float(whole(_capacity(requirement), requirement.bucket.currency))))
         for w, probability in enumerate(problem.probabilities):
-            row = b*scenarios+w
-            shortfall_index = n+row
-            objective[shortfall_index] = value * float(requirement.shortfall_coefficient*probability)
+            row = b * scenarios + w
+            shortfall_index = n + row
+            objective[shortfall_index] = value * float(
+                requirement.shortfall_coefficient * probability
+            )
             constraints[row, b] = -1
             constraints[row, shortfall_index] = -1
-            rhs[row] = -float(whole(requirement.scenario_amounts_minor[w], requirement.bucket.currency))
-    bounds.extend([(0, None)] * (n*scenarios))
+            rhs[row] = -float(
+                whole(requirement.scenario_amounts_minor[w], requirement.bucket.currency)
+            )
+    bounds.extend([(0, None)] * (n * scenarios))
     rhs[-1] = float(whole(problem.budget_minor, problem.base_currency))
     constraints = constraints.tocsr()
     try:
         result = linprog(objective, A_ub=constraints, b_ub=rhs, bounds=bounds, method="highs")
         if not result.success or not np.isfinite(result.x).all():
             raise ValueError(str(result.message))
-        if (constraints @ result.x-rhs).max() > 1e-6:
+        if (constraints @ result.x - rhs).max() > 1e-6:
             raise ValueError("Solver output violates primal constraints")
         amounts = []
         for value, requirement in zip(result.x[:n], problem.requirements, strict=True):
-            scaled = Decimal(str(max(0.0, value))).scaleb(CURRENCY_EXPONENT[requirement.bucket.currency])
+            scaled = Decimal(str(max(0.0, value))).scaleb(
+                CURRENCY_EXPONENT[requirement.bucket.currency]
+            )
             # Snap numerical dust around exact cents, then floor; final budget checked exactly.
             nearest = scaled.to_integral_value()
-            if abs(scaled-nearest) < Decimal("0.000001"):
+            if abs(scaled - nearest) < Decimal("0.000001"):
                 scaled = nearest
-            amounts.append(min(_capacity(requirement), int(scaled.to_integral_value(rounding=ROUND_FLOOR))))
-        return _make_plan(problem, amounts, policy_id, "OPTIMAL",
-                          marginal=max(0.0, -float(result.ineqlin.marginals[-1])))
+            amounts.append(
+                min(_capacity(requirement), int(scaled.to_integral_value(rounding=ROUND_FLOOR)))
+            )
+        return _make_plan(
+            problem,
+            amounts,
+            policy_id,
+            "OPTIMAL",
+            marginal=max(0.0, -float(result.ineqlin.marginals[-1])),
+        )
     except (ValueError, RuntimeError) as exc:
         fallback = fixed_percentage(problem, Decimal("0.5"))
         return _make_plan(
-            problem, [a.incremental_reserve_minor for a in fallback.allocations],
-            ("fallback-fixed-0.5" if policy_id == "scenario-lp-v1"
-             else f"{policy_id}-fallback-fixed-0.5"), "FALLBACK", reason=str(exc),
+            problem,
+            [a.incremental_reserve_minor for a in fallback.allocations],
+            (
+                "fallback-fixed-0.5"
+                if policy_id == "scenario-lp-v1"
+                else f"{policy_id}-fallback-fixed-0.5"
+            ),
+            "FALLBACK",
+            reason=str(exc),
         )
 
 
@@ -235,28 +300,52 @@ def deterministic_requirements(
         movements = [(s.horizon_at, 1, s.trade_id, s.remaining_obligation_minor) for s in rows]
         latest = max(s.horizon_at for s in rows)
         for leg in visible_fx:
-            if (leg.bucket == bucket and leg.fx_leg_id not in credited_leg_ids
-                    and as_of < leg.expected_credit_at <= latest):
+            if (
+                leg.bucket == bucket
+                and leg.fx_leg_id not in credited_leg_ids
+                and as_of < leg.expected_credit_at <= latest
+            ):
                 movements.append((leg.expected_credit_at, 0, leg.fx_leg_id, -leg.buy_amount_minor))
         for _, _, _, movement in sorted(movements):
             running += movement
             peak = max(peak, running)
-        requirements.append(Requirement(
-            bucket=bucket, scenario_amounts_minor=(peak,), cap_minor=peak,
-            base_per_currency=base_rates[bucket.currency], holding_coefficient=Decimal("0.001"),
-            shortfall_coefficient=Decimal("0.01"), driver_trade_ids=tuple(s.trade_id for s in rows),
-        ))
-    return FundingProblem(base_currency=base_currency, budget_minor=budget_minor, requirements=tuple(requirements))
+        requirements.append(
+            Requirement(
+                bucket=bucket,
+                scenario_amounts_minor=(peak,),
+                cap_minor=peak,
+                base_per_currency=base_rates[bucket.currency],
+                holding_coefficient=Decimal("0.001"),
+                shortfall_coefficient=Decimal("0.01"),
+                driver_trade_ids=tuple(s.trade_id for s in rows),
+            )
+        )
+    return FundingProblem(
+        base_currency=base_currency, budget_minor=budget_minor, requirements=tuple(requirements)
+    )
 
 
 def scenario_requirements(
-    snapshots, visible_fx, credited_leg_ids, as_of, budget_minor, base_rates,
-    arrivals, probabilities, base_currency="USD",
+    snapshots,
+    visible_fx,
+    credited_leg_ids,
+    as_of,
+    budget_minor,
+    base_rates,
+    arrivals,
+    probabilities,
+    base_currency="USD",
 ) -> FundingProblem:
     """Compute each path's peak deficit, allocating each shared FX receipt once."""
     # Validate the same observation boundary as the deterministic builder.
     baseline = deterministic_requirements(
-        snapshots, visible_fx, credited_leg_ids, as_of, budget_minor, base_rates, base_currency,
+        snapshots,
+        visible_fx,
+        credited_leg_ids,
+        as_of,
+        budget_minor,
+        base_rates,
+        base_currency,
     )
     if not arrivals or len(arrivals) != len(probabilities):
         raise ValueError("One weight is required for each arrival scenario")
@@ -264,19 +353,41 @@ def scenario_requirements(
     paths = []
     for draw in arrivals:
         if set(draw) != pending:
-            raise ValueError("Arrival scenario must contain every uncredited visible leg exactly once")
+            raise ValueError(
+                "Arrival scenario must contain every uncredited visible leg exactly once"
+            )
         if any(t is not None and (t.tzinfo is None or t <= as_of) for t in draw.values()):
             raise ValueError("Forecast arrivals must follow decision time")
-        legs = tuple(leg.model_copy(update={"expected_credit_at": draw[leg.fx_leg_id]})
-                     for leg in visible_fx if leg.fx_leg_id in draw and draw[leg.fx_leg_id] is not None)
-        paths.append(deterministic_requirements(
-            snapshots, legs, credited_leg_ids, as_of, budget_minor, base_rates, base_currency,
-        ))
+        legs = tuple(
+            leg.model_copy(update={"expected_credit_at": draw[leg.fx_leg_id]})
+            for leg in visible_fx
+            if leg.fx_leg_id in draw and draw[leg.fx_leg_id] is not None
+        )
+        paths.append(
+            deterministic_requirements(
+                snapshots,
+                legs,
+                credited_leg_ids,
+                as_of,
+                budget_minor,
+                base_rates,
+                base_currency,
+            )
+        )
     requirements = []
     for index, requirement in enumerate(baseline.requirements):
         amounts = tuple(path.requirements[index].scenario_amounts_minor[0] for path in paths)
-        requirements.append(requirement.model_copy(update={
-            "scenario_amounts_minor": amounts, "cap_minor": max(amounts),
-        }))
-    return FundingProblem(base_currency=base_currency, budget_minor=budget_minor, probabilities=probabilities,
-                          requirements=tuple(requirements))
+        requirements.append(
+            requirement.model_copy(
+                update={
+                    "scenario_amounts_minor": amounts,
+                    "cap_minor": max(amounts),
+                }
+            )
+        )
+    return FundingProblem(
+        base_currency=base_currency,
+        budget_minor=budget_minor,
+        probabilities=probabilities,
+        requirements=tuple(requirements),
+    )

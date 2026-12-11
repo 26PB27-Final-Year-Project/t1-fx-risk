@@ -14,8 +14,18 @@ from pydantic import Field, model_validator
 
 from t1fx.calendars import CalendarProfile, joint_value_date, local_instant
 from t1fx.domain import (
-    Bucket, Contract, CostProfile, Currency, Event, EventType, FundingSource,
-    FXLeg, OpeningCash, Scenario, SettlementWindow, Trade,
+    Bucket,
+    Contract,
+    CostProfile,
+    Currency,
+    Event,
+    EventType,
+    FundingSource,
+    FXLeg,
+    OpeningCash,
+    Scenario,
+    SettlementWindow,
+    Trade,
 )
 
 
@@ -69,7 +79,9 @@ class GenerationConfig(Contract):
     start_date: date = date(2026, 10, 13)
     counterparty_count: int = Field(default=20, ge=1, le=1000)
     pool_count: int = Field(default=8, ge=1, le=100)
-    calendar_bundle: Literal["us-2026-2028", "global-2026-2027"] | None = None
+    calendar_bundle: Literal[
+        "us-2026-2028", "global-2026-2027", "global-2026-2027-ccil"
+    ] | None = None
     market: CalendarProfile
     fx_routes: tuple[FXRouteProfile, ...] = Field(min_length=1)
     arrival_open: time = time(9, 30)
@@ -116,6 +128,7 @@ class GenerationConfig(Contract):
 
 def load_config(path: Path) -> GenerationConfig:
     from t1fx.market_data import apply_calendar_bundle
+
     return apply_calendar_bundle(GenerationConfig.model_validate_json(path.read_text()))
 
 
@@ -134,16 +147,17 @@ class GeneratedDay:
     counterparty_truth: tuple[dict, ...]
 
 
-FX_CACHE = ContextVar('fx_cache', default=Path('artifacts/fx_cache'))
+FX_CACHE = ContextVar("fx_cache", default=Path("artifacts/fx_cache"))
 
 
 def reference_snapshot(currencies, day, base):
-    from t1fx.fx_rates import fetch_rates
     import json
     import os
     import tempfile
-    from t1fx.fx_rates import valuation_rates
+
+    from t1fx.fx_rates import fetch_rates, valuation_rates
     from t1fx.storage import canonical_bytes, digest
+
     key = digest({"currencies": sorted(currencies), "date": day.isoformat(), "base": base})
     cache = FX_CACHE.get()
     path = cache / (key + ".json")
@@ -173,14 +187,20 @@ def reference_snapshot(currencies, day, base):
     return snapshot
 
 
-def generate_day(config: GenerationConfig, day: date, count: int, split: str, *, route_offset: int = 0) -> GeneratedDay:
+def generate_day(
+    config: GenerationConfig, day: date, count: int, split: str, *, route_offset: int = 0
+) -> GeneratedDay:
     market = config.market
     settlement_day = market.settlement_date(day)
     deadline = market.cutoff_at(settlement_day, "settlement")
     settlement_open = local_instant(settlement_day, config.settlement_open, market.timezone)
     decision = local_instant(settlement_day, config.decision_time, market.timezone)
     start = local_instant(day, config.arrival_open, market.timezone)
-    close = local_instant(day, min(config.arrival_close, market.trading_early_closes.get(day, config.arrival_close)), market.timezone)
+    close = local_instant(
+        day,
+        min(config.arrival_close, market.trading_early_closes.get(day, config.arrival_close)),
+        market.timezone,
+    )
     if close <= start:
         raise ValueError("Trading close must be after the execution window opens")
     if not decision < settlement_open < deadline:
@@ -189,33 +209,50 @@ def generate_day(config: GenerationConfig, day: date, count: int, split: str, *,
     end = market.cutoff_at(end_day, "settlement")
     scenario_id = f"{config.config_id}-s{config.seed}-{day.isoformat()}"
     daily_prices = {}
-    pools = [Bucket(cash_pool_id=f"POOL-{i:03}", currency=config.fx_routes[0].buy_currency) for i in range(config.pool_count)]
+    pools = [
+        Bucket(cash_pool_id=f"POOL-{i:03}", currency=config.fx_routes[0].buy_currency)
+        for i in range(config.pool_count)
+    ]
     cash = {pool: 0 for pool in pools}
     trades, events, legs, injections = [], [], [], []
     counterparties = []
     for index in range(config.counterparty_count):
         cp_id = f"CP-{index:04}"
         rng = random_stream(config.seed, cp_id, "counterparty")
-        counterparties.append({
-            "counterparty_id": cp_id,
-            "delay_multiplier": float(np.clip(rng.lognormal(0, 0.65), 0.3, 6)),
-        })
+        counterparties.append(
+            {
+                "counterparty_id": cp_id,
+                "delay_multiplier": float(np.clip(rng.lognormal(0, 0.65), 0.3, 6)),
+            }
+        )
     source_totals: dict[Currency, int] = {}
     for index in range(count):
         trade_id = f"{scenario_id}-T{index:06}"
         rng = random_stream(config.seed, day, index, "trade")
         cp = counterparties[int(rng.integers(len(counterparties)))]
         bucket = pools[int(rng.integers(len(pools)))]
-        amount = int(np.clip(rng.lognormal(np.log(config.notional_median_minor),
-                                           config.notional_log_sigma), 100, 1_000_000_000))
-        arrival_seconds = int(rng.beta(2, 2) * (close-start).total_seconds())
+        amount = int(
+            np.clip(
+                rng.lognormal(np.log(config.notional_median_minor), config.notional_log_sigma),
+                100,
+                1_000_000_000,
+            )
+        )
+        arrival_seconds = int(rng.beta(2, 2) * (close - start).total_seconds())
         executed = start + timedelta(seconds=arrival_seconds)
         trade = Trade(
-            trade_id=trade_id, scenario_id=scenario_id, counterparty_id=cp["counterparty_id"],
-            security_id=f"EQ-{int(rng.integers(200)):04}", market_profile_id=market.profile_id,
-            bucket=bucket, settlement_amount_minor=amount, executed_at=executed,
-            available_at=executed, affirmation_cutoff_at=market.cutoff_at(day, "affirmation"),
-            settlement_open_at=settlement_open, contractual_deadline_at=deadline,
+            trade_id=trade_id,
+            scenario_id=scenario_id,
+            counterparty_id=cp["counterparty_id"],
+            security_id=f"EQ-{int(rng.integers(200)):04}",
+            market_profile_id=market.profile_id,
+            bucket=bucket,
+            settlement_amount_minor=amount,
+            executed_at=executed,
+            available_at=executed,
+            affirmation_cutoff_at=market.cutoff_at(day, "affirmation"),
+            settlement_open_at=settlement_open,
+            contractual_deadline_at=deadline,
         )
         trades.append(trade)
         flags = {
@@ -230,22 +267,36 @@ def generate_day(config: GenerationConfig, day: date, count: int, split: str, *,
         injections.append({"scenario_id": scenario_id, "trade_id": trade_id, **flags})
         delay_rng = random_stream(config.seed, day, index, "lifecycle_delays")
         allocated = executed + timedelta(minutes=float(delay_rng.lognormal(1, 0.5)))
-        confirmed = allocated + timedelta(minutes=float(delay_rng.lognormal(2, 0.8)*cp["delay_multiplier"]))
+        confirmed = allocated + timedelta(
+            minutes=float(delay_rng.lognormal(2, 0.8) * cp["delay_multiplier"])
+        )
         if flags["late_confirmation"]:
             confirmed = deadline + timedelta(minutes=float(delay_rng.uniform(5, 180)))
-        affirmed = confirmed + timedelta(minutes=float(delay_rng.lognormal(2.5, 0.7)*cp["delay_multiplier"]))
+        affirmed = confirmed + timedelta(
+            minutes=float(delay_rng.lognormal(2.5, 0.7) * cp["delay_multiplier"])
+        )
 
-        def add_event(kind, at, suffix="", sequence=0):
+        def add_event(kind, at, suffix="", sequence=0, index=index, trade_id=trade_id):
             if at > end:
                 return
             obs_rng = random_stream(config.seed, day, index, "observation", kind, suffix)
-            known_at = at + timedelta(seconds=int(obs_rng.integers(
-                config.observation_delay_minutes*60+1,
-            )))
-            events.append(Event(
-                event_id=f"{trade_id}:{kind}{suffix}", trade_id=trade_id, event_type=kind,
-                event_time=at, available_at=known_at, sequence=sequence,
-            ))
+            known_at = at + timedelta(
+                seconds=int(
+                    obs_rng.integers(
+                        config.observation_delay_minutes * 60 + 1,
+                    )
+                )
+            )
+            events.append(
+                Event(
+                    event_id=f"{trade_id}:{kind}{suffix}",
+                    trade_id=trade_id,
+                    event_type=kind,
+                    event_time=at,
+                    available_at=known_at,
+                    sequence=sequence,
+                )
+            )
 
         add_event(EventType.ALLOCATED, allocated, sequence=0)
         add_event(EventType.CONFIRMED, confirmed, sequence=1)
@@ -254,76 +305,127 @@ def generate_day(config: GenerationConfig, day: date, count: int, split: str, *,
         if flags["ssi_mismatch"]:
             add_event(EventType.SSI_MISMATCH, ssi_at)
             repair_rng = random_stream(config.seed, day, index, "ssi_repair")
-            add_event(EventType.SSI_VALID, ssi_at+timedelta(hours=float(repair_rng.uniform(4, 60))), ":repair")
+            add_event(
+                EventType.SSI_VALID,
+                ssi_at + timedelta(hours=float(repair_rng.uniform(4, 60))),
+                ":repair",
+            )
         else:
             add_event(EventType.SSI_VALID, ssi_at)
-        prefund = Decimal(amount)*config.opening_cash_fraction
+        prefund = Decimal(amount) * config.opening_cash_fraction
         if flags["funding_stress"]:
-            prefund *= 1-config.funding_stress_fraction
+            prefund *= 1 - config.funding_stress_fraction
         cash[bucket] += int(prefund)
         route = config.fx_routes[(route_offset + index) % len(config.fx_routes)]
         # FX replenishes the contractual obligation; opening cash is a separate initial resource.
         booked = executed + timedelta(minutes=10)
         if flags["missed_fx_cutoff"]:
             route_day = booked.astimezone(ZoneInfo(route.timezone)).date()
-            booked = max(booked, local_instant(route_day, route.booking_cutoff, route.timezone) + timedelta(minutes=30))
+            booked = max(
+                booked,
+                local_instant(route_day, route.booking_cutoff, route.timezone)
+                + timedelta(minutes=30),
+            )
         booked = max(booked, executed)
         expected = route.expected_credit(booked)
         from t1fx.domain import CURRENCY_EXPONENT
 
         # Use the preceding day's published reference, avoiding same-day publication lookahead.
         from t1fx.fx_rates import valuation_rates
+
         pricing_date = booked.astimezone(UTC).date() - timedelta(days=1)
-        price_key = (tuple(sorted(r.sell_currency for r in config.fx_routes)), pricing_date, route.buy_currency)
+        price_key = (
+            tuple(sorted(r.sell_currency for r in config.fx_routes)),
+            pricing_date,
+            route.buy_currency,
+        )
         if price_key not in daily_prices:
             daily_prices[price_key] = reference_snapshot(*price_key)
         snapshot = daily_prices[price_key]
         rate = valuation_rates(snapshot, {route.sell_currency})[route.sell_currency]
-        quote = next(row for row in snapshot["observations"] if row["currency"] == route.sell_currency)
-        sell_amount = int((Decimal(amount).scaleb(-CURRENCY_EXPONENT[route.buy_currency]) / rate).scaleb(
-            CURRENCY_EXPONENT[route.sell_currency],
-        ).to_integral_value(rounding=ROUND_CEILING))
+        quote = next(
+            row for row in snapshot["observations"] if row["currency"] == route.sell_currency
+        )
+        sell_amount = int(
+            (Decimal(amount).scaleb(-CURRENCY_EXPONENT[route.buy_currency]) / rate)
+            .scaleb(
+                CURRENCY_EXPONENT[route.sell_currency],
+            )
+            .to_integral_value(rounding=ROUND_CEILING)
+        )
         source_totals[route.sell_currency] = source_totals.get(route.sell_currency, 0) + sell_amount
         fx_id = f"{trade_id}:FX"
-        legs.append(FXLeg(
-            fx_leg_id=fx_id, trade_id=trade_id, bucket=bucket, buy_amount_minor=amount,
-            sell_currency=route.sell_currency, sell_amount_minor=sell_amount,
-            funding_source_id=f"SOURCE-{route.sell_currency}", booked_at=booked, available_at=booked,
-            expected_credit_at=expected, pricing=quote | {"source": snapshot["source"], "base_currency": route.buy_currency},
-        ))
+        legs.append(
+            FXLeg(
+                fx_leg_id=fx_id,
+                trade_id=trade_id,
+                bucket=bucket,
+                buy_amount_minor=amount,
+                sell_currency=route.sell_currency,
+                sell_amount_minor=sell_amount,
+                funding_source_id=f"SOURCE-{route.sell_currency}",
+                booked_at=booked,
+                available_at=booked,
+                expected_credit_at=expected,
+                pricing=quote | {"source": snapshot["source"], "base_currency": route.buy_currency},
+            )
+        )
         # Actual credit is an exogenous draw. The expected credit field never contains this draw.
         credit_rng = random_stream(config.seed, day, index, "fx_credit_delay")
         category = credit_rng.random()
         missing = category < config.fx_missing_rate
         if category < config.fx_missing_rate + config.fx_early_rate:
-            actual_credit = max(booked, expected-timedelta(minutes=float(credit_rng.uniform(5, 120))))
+            actual_credit = max(
+                booked, expected - timedelta(minutes=float(credit_rng.uniform(5, 120)))
+            )
         elif category < config.fx_missing_rate + config.fx_early_rate + config.fx_on_time_rate:
             actual_credit = expected
         else:
-            actual_credit = expected+timedelta(minutes=float(credit_rng.uniform(1, config.fx_late_minutes)))
+            actual_credit = expected + timedelta(
+                minutes=float(credit_rng.uniform(1, config.fx_late_minutes))
+            )
         if not missing and actual_credit <= end:
-            events.append(Event(
-                event_id=f"credit:{fx_id}", event_type=EventType.FX_CREDITED, fx_leg_id=fx_id,
-                event_time=actual_credit, available_at=actual_credit,
-            ))
+            events.append(
+                Event(
+                    event_id=f"credit:{fx_id}",
+                    event_type=EventType.FX_CREDITED,
+                    fx_leg_id=fx_id,
+                    event_time=actual_credit,
+                    available_at=actual_credit,
+                )
+            )
     windows = []
     window_day = settlement_day
     while window_day <= end_day:
-        windows.append(SettlementWindow(
-            market_profile_id=market.profile_id,
-            opens_at=local_instant(window_day, config.settlement_open, market.timezone),
-            closes_at=market.cutoff_at(window_day, "settlement"),
-        ))
+        windows.append(
+            SettlementWindow(
+                market_profile_id=market.profile_id,
+                opens_at=local_instant(window_day, config.settlement_open, market.timezone),
+                closes_at=market.cutoff_at(window_day, "settlement"),
+            )
+        )
         if window_day == end_day:
             break
         window_day = market.advance_settlement(window_day, 1)
     scenario = Scenario(
-        scenario_id=scenario_id, starts_at=start, decision_at=decision, ends_at=end,
-        trades=tuple(trades), events=tuple(events), fx_legs=tuple(legs),
-        opening_cash=tuple(OpeningCash(bucket=bucket, amount_minor=amount) for bucket, amount in cash.items()),
-        funding_sources=tuple(FundingSource(
-            source_id=f"SOURCE-{currency}", currency=currency, capacity_minor=total,
-        ) for currency, total in sorted(source_totals.items())),
+        scenario_id=scenario_id,
+        starts_at=start,
+        decision_at=decision,
+        ends_at=end,
+        trades=tuple(trades),
+        events=tuple(events),
+        fx_legs=tuple(legs),
+        opening_cash=tuple(
+            OpeningCash(bucket=bucket, amount_minor=amount) for bucket, amount in cash.items()
+        ),
+        funding_sources=tuple(
+            FundingSource(
+                source_id=f"SOURCE-{currency}",
+                currency=currency,
+                capacity_minor=total,
+            )
+            for currency, total in sorted(source_totals.items())
+        ),
         costs=config.costs,
         settlement_windows=tuple(windows),
         assumption="Synthetic cash equities with configured settlement currency, dated reference FX prices, explicit calendar/route assumptions, securities available, fixed-0 reference policy.",
@@ -333,21 +435,26 @@ def generate_day(config: GenerationConfig, day: date, count: int, split: str, *,
 
 def generation_schedule(config: GenerationConfig):
     """Calendar-only schedule shared by preview and actual generation (no FX calls)."""
-    train_days = min(config.trading_days-3, max(1, int(config.trading_days*0.6)))
-    tuning_days = min(config.trading_days-train_days-2, max(1, int(config.trading_days*0.15)))
-    calibration_days = min(config.trading_days-train_days-tuning_days-1,
-                           max(1, int(config.trading_days*0.1)))
+    train_days = min(config.trading_days - 3, max(1, int(config.trading_days * 0.6)))
+    tuning_days = min(config.trading_days - train_days - 2, max(1, int(config.trading_days * 0.15)))
+    calibration_days = min(
+        config.trading_days - train_days - tuning_days - 1, max(1, int(config.trading_days * 0.1))
+    )
     counts = [train_days, tuning_days, calibration_days]
-    counts.append(config.trading_days-sum(counts))
+    counts.append(config.trading_days - sum(counts))
     day = config.start_date
     day_index = 0
     for split, day_count in zip(("train", "tuning", "calibration", "test"), counts, strict=True):
         last_end = None
         for split_day in range(day_count):
-            count = config.trade_count//config.trading_days + (day_index < config.trade_count % config.trading_days)
+            count = config.trade_count // config.trading_days + (
+                day_index < config.trade_count % config.trading_days
+            )
             yield day, count, split
             settlement_day = config.market.settlement_date(day)
-            end_day = config.market.advance_settlement(settlement_day, config.recovery_business_days)
+            end_day = config.market.advance_settlement(
+                settlement_day, config.recovery_business_days
+            )
             last_end = config.market.cutoff_at(end_day, "settlement")
             if split_day + 1 < day_count:
                 day = config.market.advance(day, 1)

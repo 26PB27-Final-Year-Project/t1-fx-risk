@@ -17,20 +17,28 @@ def bootstrap_demo(root: Path, trade_count=50, seed=42, budget_minor=3_000_000):
     today = scenario.decision_at.date()
     first = today.replace(day=1)
     training_start = first - timedelta(days=180)
-    config = load_config(Path('configs/generation/smoke.json'))
+    config = load_config(Path("configs/generation/smoke.json"))
     market = config.market
     while not market.is_business_day(training_start):
         training_start += timedelta(days=1)
-    config = config.model_copy(update={
-        'config_id': f'usd-training-{first:%Y-%m}', 'start_date': training_start,
-        'seed': seed,
-    })
-    dataset = generate_release(config, root, 'auto')
-    risk = train_model(root, dataset['dataset_id'])
-    timing = train_timing(root, dataset['dataset_id'])
-    comparison = run_comparison(scenario, budget_minor, RunStore(root),
-                                timing_model_id=timing['timing_model_id'])
-    output = {'dataset_id': dataset['dataset_id'], 'model_id': risk['model_id'],
-              'timing_model_id': timing['timing_model_id'], **comparison}
-    (root/'demo-summary.json').write_bytes(canonical_bytes(output))
+    config = config.model_copy(
+        update={
+            "config_id": f"usd-training-{first:%Y-%m}",
+            "start_date": training_start,
+            "seed": seed,
+        }
+    )
+    dataset = generate_release(config, root, "auto")
+    risk = train_model(root, dataset["dataset_id"])
+    timing = train_timing(root, dataset["dataset_id"])
+    comparison = run_comparison(
+        scenario, budget_minor, RunStore(root), timing_model_id=timing["timing_model_id"]
+    )
+    output = {
+        "dataset_id": dataset["dataset_id"],
+        "model_id": risk["model_id"],
+        "timing_model_id": timing["timing_model_id"],
+        **comparison,
+    }
+    (root / "demo-summary.json").write_bytes(canonical_bytes(output))
     return output

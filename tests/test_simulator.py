@@ -34,7 +34,7 @@ def test_funding_prevents_cash_failure_and_repayment_is_conserved():
     assert not any(outcome.missed_contractual_deadline for outcome in result.outcomes)
     assert result.bridge_outstanding_minor[bucket] == 0
     assert result.ledger.balances[bucket] == 0
-    assert abs(result.bridge_costs[bucket]-Decimal("5.4794520547945205")) < Decimal("1e-12")
+    assert abs(result.bridge_costs[bucket] - Decimal("5.4794520547945205")) < Decimal("1e-12")
     result.ledger.assert_conserved()
 
 
@@ -47,15 +47,22 @@ def test_partial_funding_does_not_partially_settle_a_trade():
 
 def test_cash_cannot_fix_ssi_and_unrepaid_bridge_persists():
     scenario = three_trade_scenario()
-    events = [event.model_copy(update={"event_type": EventType.SSI_MISMATCH})
-              if event.trade_id == "T-FX-GAP" and event.event_type == EventType.SSI_VALID else event
-              for event in scenario.events]
-    result = simulate(replace_events(scenario, events), funding={scenario.trades[2].bucket: 3_000_000})
+    events = [
+        event.model_copy(update={"event_type": EventType.SSI_MISMATCH})
+        if event.trade_id == "T-FX-GAP" and event.event_type == EventType.SSI_VALID
+        else event
+        for event in scenario.events
+    ]
+    result = simulate(
+        replace_events(scenario, events), funding={scenario.trades[2].bucket: 3_000_000}
+    )
     outcome = result.outcomes[2]
     assert outcome.censored
     assert outcome.failure_reasons == ("SSI_INVALID_OR_UNKNOWN",)
     # An unresolved source receipt cannot be repaid using invented end-of-window cash.
-    no_receipt = replace_events(scenario, [e for e in scenario.events if e.event_type != EventType.FX_CREDITED])
+    no_receipt = replace_events(
+        scenario, [e for e in scenario.events if e.event_type != EventType.FX_CREDITED]
+    )
     result = simulate(no_receipt, funding={scenario.trades[2].bucket: 3_000_000})
     assert result.bridge_outstanding_minor[scenario.trades[2].bucket] == 3_000_000
 
@@ -63,8 +70,12 @@ def test_cash_cannot_fix_ssi_and_unrepaid_bridge_persists():
 def test_credit_exactly_at_deadline_precedes_deadline_evaluation():
     scenario = three_trade_scenario()
     deadline = scenario.trades[2].contractual_deadline_at
-    events = [event.model_copy(update={"event_time": deadline, "available_at": deadline})
-              if event.event_type == EventType.FX_CREDITED else event for event in scenario.events]
+    events = [
+        event.model_copy(update={"event_time": deadline, "available_at": deadline})
+        if event.event_type == EventType.FX_CREDITED
+        else event
+        for event in scenario.events
+    ]
     result = simulate(replace_events(scenario, events))
     assert result.outcomes[2].settled_at == deadline
     assert result.outcomes[2].missed_contractual_deadline is False
@@ -72,13 +83,19 @@ def test_credit_exactly_at_deadline_precedes_deadline_evaluation():
 
 def test_event_input_order_does_not_change_outcomes():
     scenario = three_trade_scenario()
-    assert simulate(scenario).outcomes == simulate(replace_events(scenario, reversed(scenario.events))).outcomes
+    assert (
+        simulate(scenario).outcomes
+        == simulate(replace_events(scenario, reversed(scenario.events))).outcomes
+    )
 
 
 def test_malformed_lifecycle_is_rejected():
     scenario = three_trade_scenario()
-    events = [event for event in scenario.events
-              if not (event.trade_id == "T-TIMELY" and event.event_type == EventType.ALLOCATED)]
+    events = [
+        event
+        for event in scenario.events
+        if not (event.trade_id == "T-TIMELY" and event.event_type == EventType.ALLOCATED)
+    ]
     with pytest.raises(ValueError, match="transition"):
         simulate(replace_events(scenario, events))
 
@@ -87,14 +104,24 @@ def test_observation_boundary_excludes_unavailable_events_and_future_mutations()
     scenario = three_trade_scenario()
     as_of = scenario.decision_at
     base = build_snapshots(simulate(scenario), as_of)
-    future_events = [event.model_copy(update={
-        "event_time": event.event_time+timedelta(hours=1),
-        "available_at": event.available_at+timedelta(hours=1),
-    }) if event.event_type == EventType.FX_CREDITED else event for event in scenario.events]
+    future_events = [
+        event.model_copy(
+            update={
+                "event_time": event.event_time + timedelta(hours=1),
+                "available_at": event.available_at + timedelta(hours=1),
+            }
+        )
+        if event.event_type == EventType.FX_CREDITED
+        else event
+        for event in scenario.events
+    ]
     assert base == build_snapshots(simulate(replace_events(scenario, future_events)), as_of)
-    delayed = [event.model_copy(update={"available_at": as_of+timedelta(hours=1)})
-               if event.trade_id == "T-TIMELY" and event.event_type == EventType.SSI_VALID else event
-               for event in scenario.events]
+    delayed = [
+        event.model_copy(update={"available_at": as_of + timedelta(hours=1)})
+        if event.trade_id == "T-TIMELY" and event.event_type == EventType.SSI_VALID
+        else event
+        for event in scenario.events
+    ]
     observed = build_snapshots(simulate(replace_events(scenario, delayed)), as_of)
     assert observed[0].ssi_status == "UNKNOWN"
     assert base[0].ssi_status == "VALID"
@@ -103,7 +130,9 @@ def test_observation_boundary_excludes_unavailable_events_and_future_mutations()
 
 def test_rule_score_is_never_a_probability():
     scenario = three_trade_scenario()
-    snapshot = build_snapshots(simulate(scenario, until=scenario.decision_at), scenario.decision_at)[2]
+    snapshot = build_snapshots(
+        simulate(scenario, until=scenario.decision_at), scenario.decision_at
+    )[2]
     prediction = score_rules(snapshot)
     assert prediction.score > 0
     assert prediction.p_fail_any is None
@@ -130,10 +159,15 @@ def test_ledger_reservation_idempotency_and_no_double_spend():
 def test_posting_idempotency_and_segregated_pools():
     a, b = (Bucket(cash_pool_id=name, currency="USD") for name in ("A", "B"))
     ledger = Ledger((OpeningCash(bucket=a, amount_minor=10_000),))
-    posting = Posting(posting_id="P1", bucket=a, amount_minor=100,
-                      effective_at=instant("2026-10-13T12:00:00Z"),
-                      available_at=instant("2026-10-13T12:00:00Z"),
-                      kind="FX_CREDIT", source_ref="FX1")
+    posting = Posting(
+        posting_id="P1",
+        bucket=a,
+        amount_minor=100,
+        effective_at=instant("2026-10-13T12:00:00Z"),
+        available_at=instant("2026-10-13T12:00:00Z"),
+        kind="FX_CREDIT",
+        source_ref="FX1",
+    )
     assert ledger.post(posting)
     assert ledger.post(posting) is False
     with pytest.raises(ValueError):
@@ -143,9 +177,12 @@ def test_posting_idempotency_and_segregated_pools():
     with pytest.raises(ValueError, match="sign"):
         Posting.model_validate(posting.model_dump() | {"amount_minor": -100})
     with pytest.raises(ValueError, match="effective time"):
-        Posting.model_validate(posting.model_dump() | {
-            "available_at": instant("2026-10-13T11:00:00Z"),
-        })
+        Posting.model_validate(
+            posting.model_dump()
+            | {
+                "available_at": instant("2026-10-13T11:00:00Z"),
+            }
+        )
 
 
 def test_shared_pool_fixed_order_skips_unfunded_trade():
@@ -159,12 +196,39 @@ def test_shared_pool_fixed_order_skips_unfunded_trade():
     assert result.outcomes[0].missed_contractual_deadline is False
     assert result.outcomes[1].missed_contractual_deadline is True
     assert result.outcomes[2].missed_contractual_deadline is True
+
+
 def test_fx_source_debits_are_conserved_and_do_not_change_target_cash():
     from t1fx.fixtures import three_trade_scenario
     from t1fx.simulator import simulate
+
     scenario = three_trade_scenario()
     result = simulate(scenario)
     result.fx_source_ledger.assert_conserved()
-    assert sum(-p.amount_minor for p in result.fx_source_ledger.postings.values()) == sum(l.sell_amount_minor for l in scenario.fx_legs)
-    assert all(p.source_ref in {l.fx_leg_id for l in scenario.fx_legs} for p in result.fx_source_ledger.postings.values())
-    assert not any(p.kind == 'FX_SOURCE_DEBIT' for p in result.ledger.postings.values())
+    assert sum(-p.amount_minor for p in result.fx_source_ledger.postings.values()) == sum(
+        l.sell_amount_minor for l in scenario.fx_legs
+    )
+    assert all(
+        p.source_ref in {l.fx_leg_id for l in scenario.fx_legs}
+        for p in result.fx_source_ledger.postings.values()
+    )
+    assert not any(p.kind == "FX_SOURCE_DEBIT" for p in result.ledger.postings.values())
+
+
+def test_uncredited_fx_leg_remains_an_explicit_receivable():
+    scenario = three_trade_scenario()
+    no_receipt = replace_events(
+        scenario, [event for event in scenario.events if event.event_type != EventType.FX_CREDITED]
+    )
+    result = simulate(no_receipt)
+    leg = scenario.fx_legs[0]
+    assert result.fx_claims_minor == {leg.fx_leg_id: leg.buy_amount_minor}
+    assert simulate(scenario).fx_claims_minor == {}
+
+
+def test_rolling_treasury_opens_next_day_with_prior_closing_cash():
+    from t1fx.treasury import simulate_rolling
+
+    scenario = three_trade_scenario()
+    days = simulate_rolling((scenario, scenario))
+    assert days[1].opening_minor == days[0].closing_minor

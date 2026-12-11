@@ -30,6 +30,11 @@ uv run --no-sync python -m t1fx.cli start
 
 Open **http://127.0.0.1:8000/**. Press **Ctrl+C** to stop both services. The launcher checks dependencies, dashboard build and port availability; it never installs packages or creates data automatically. After frontend source changes, run the build command again and refresh your browser.
 
+If you are using a downloaded copy of this project, first `cd` into the inner
+`t1-fx-risk-main` folder (the one containing `pyproject.toml`), then run the
+commands above. Frontend commands must be run from that folder with
+`--prefix frontend`, or directly from `frontend/`.
+
 On later visits, open a terminal in `t1-fx-risk` and run only the startup command. An empty workspace is expected on the first launch; create your first dataset below. Node.js is used to build the interface; Python serves the built interface and runs the engine.
 
 For a different port, append `--port 8001`. For a separate workspace:

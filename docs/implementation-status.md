@@ -14,17 +14,20 @@ financial checks. Dated counterparty history uses indexed lookups without includ
 future or own-trade outcomes. Both model types have been trained at the UI's
 20,000-trade ceiling; see [performance evidence](performance-evidence.md).
 
-The default calendar bundle is global-2026-2027. CAD/GBP/JPY have sourced closures;
-INR is an explicitly assumed weekday route. Existing immutable datasets retain
-old resolved calendars. [Calendar sources](calendars.md) describes the boundary.
+The default calendar bundle is `global-2026-2027`. CAD/GBP/JPY have sourced
+closures; INR remains an explicitly assumed weekday route there. The opt-in
+`global-2026-2027-ccil` bundle adds a sourced CCIL INR list through 2026 only;
+its USD/INR route rejects 2027 rather than assuming coverage. Existing immutable
+datasets retain old resolved calendars. [Calendar sources](calendars.md)
+describes the boundary.
 
 The risk model predicts zero-extra-reserve failure and does not drive the LP.
 Timing draws drive scenario requirements. The planning objective and realized
 replay costs are different quantities. Synthetic scores and bootstrap intervals
 cannot establish real-market accuracy.
 
-Remaining extensions: verified INR FX calendar; later published calendar coverage;
-separately calibrated timing classifier and fitted dependence; broader populations
+Remaining extensions: later published INR/CAD/JPY calendar coverage; separately
+calibrated timing classifier and fitted dependence; broader populations
 beyond the completed operational/liquidity cohorts; rolling multi-day treasury; full FX receivable
 accounting beyond the conserved source/target cash ledgers; securities inventory,
 partial settlement and netting; real custodian/settlement validation; public

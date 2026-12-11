@@ -1,9 +1,8 @@
 """Explicit calendar coverage; no implicit market holiday assumptions."""
 
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
-
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_serializer, model_validator
 
@@ -35,9 +34,18 @@ class CalendarProfile(Contract):
             raise ValueError("Cutoff clock times must be local, without an attached timezone")
         if self.classification == "sourced" and not self.source_url:
             raise ValueError("A sourced calendar needs its source URL")
-        if any(not self.valid_from <= day <= self.valid_to for day in self.holidays | self.settlement_holidays | self.early_closes.keys() | self.trading_early_closes.keys()):
+        if any(
+            not self.valid_from <= day <= self.valid_to
+            for day in self.holidays
+            | self.settlement_holidays
+            | self.early_closes.keys()
+            | self.trading_early_closes.keys()
+        ):
             raise ValueError("Calendar overrides must lie within profile coverage")
-        if any(clock.tzinfo for clock in (*self.early_closes.values(), *self.trading_early_closes.values())):
+        if any(
+            clock.tzinfo
+            for clock in (*self.early_closes.values(), *self.trading_early_closes.values())
+        ):
             raise ValueError("Early-close clock times must be local and timezone-naive")
         return self
 

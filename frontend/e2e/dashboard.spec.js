@@ -1,11 +1,18 @@
 import { test, expect } from '@playwright/test';
 
+test('root opens the Home landing page without adding Home to dashboard navigation', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', {name: 'See funding risk before settlement day.'})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Home', exact: true})).toHaveCount(0);
+  await expect(page.getByRole('button', {name: 'Trades', exact: true})).toBeVisible();
+});
+
 test('trade inspection, funding job, reload recovery, scenarios, and model empty state', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const fixtureRuns=await (await page.request.get('/api/v1/runs')).json();
   const fixture=fixtureRuns.items.find(r=>r.scenario_id==='three-trades-v1');
-  await page.goto('/?run='+fixture.run_id);
+  await page.goto('/?tab=Trades&run='+fixture.run_id);
   await expect(page.getByRole('heading', {name: 'Trade watchlist'})).toBeVisible();
   await page.getByText('How to read this page', {exact: true}).click();
   await expect(page.getByText('Failure probability assumes no extra reserve', {exact: false})).toBeVisible();
@@ -40,7 +47,7 @@ test('trade inspection, funding job, reload recovery, scenarios, and model empty
 
 test('structured API errors surface and the dashboard recovers', async ({ page }) => {
   await page.route('**/api/v1/runs', route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({message: 'Artifacts temporarily unavailable'})}));
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByRole('alert')).toContainText('Artifacts temporarily unavailable');
   await page.unroute('**/api/v1/runs');
   await page.getByRole('button', {name: 'Refresh saved runs'}).click();
@@ -49,7 +56,7 @@ test('structured API errors surface and the dashboard recovers', async ({ page }
 
 test('mobile layout retains navigation and table access', async ({ page }) => {
   await page.setViewportSize({width: 390, height: 844});
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByRole('button', {name: 'T-FX-GAP', exact: true})).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole('button', {name: 'Toggle Sidebar'}).click();
@@ -68,7 +75,7 @@ test('an older trade detail response cannot replace the latest selection', async
     await delayed;
     await route.fulfill({response});
   });
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await page.getByRole('button', {name: 'T-FX-GAP', exact: true}).click();
   await requested;
   await page.getByRole('button', {name: 'T-TIMELY', exact: true}).click();
@@ -81,7 +88,7 @@ test('an older trade detail response cannot replace the latest selection', async
 
 test('appearance follows system preference and explicit themes persist across reloads', async ({ page }, testInfo) => {
   await page.emulateMedia({colorScheme: 'dark'});
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.getByRole('button', {name: 'T-FX-GAP', exact: true})).toBeVisible();
   await page.getByRole('button', {name: 'Light theme', exact: true}).click();
@@ -99,7 +106,7 @@ test('appearance follows system preference and explicit themes persist across re
 });
 
 test('trade search and reset help narrow the visible watchlist', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByRole('button', {name: 'T-FX-GAP', exact: true})).toBeVisible();
   await page.getByRole('textbox', {name: 'Search this page'}).fill('FX-GAP');
   await expect(page.locator('tbody tr')).toHaveCount(1);
@@ -109,7 +116,7 @@ test('trade search and reset help narrow the visible watchlist', async ({ page }
 
 for (const theme of ['light', 'dark']) {
   test(`${theme} theme has readable text and consistent component typography`, async ({ page }, testInfo) => {
-    await page.goto('/');
+    await page.goto('/?tab=Trades');
     await page.getByRole('button', {name: `${theme === 'light' ? 'Light' : 'Dark'} theme`, exact: true}).click();
     await expect(page.getByRole('button', {name: 'T-FX-GAP', exact: true})).toBeVisible();
     // Avoid measuring a halfway frame in component hover/theme transitions.
@@ -150,7 +157,7 @@ for (const theme of ['light', 'dark']) {
 
 
 test('custom dropdowns support keyboard selection, disabled options and clearing filters', async ({page}) => {
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByRole('button', {name:'T-FX-GAP', exact:true})).toBeVisible();
   const sort = page.getByRole('combobox', {name:'Sort', exact:true});
   await sort.click();
@@ -172,7 +179,7 @@ test('custom dropdowns support keyboard selection, disabled options and clearing
 });
 
 test('sidebar icon loads and navigation stays within expanded, collapsed and mobile sidebars', async ({page}) => {
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   const symbols = [];
   for (const name of ['Experiments','Trades','Funding','Scenarios','Model health']) {
     const svg = page.getByRole('button', {name, exact:true}).locator('svg');
@@ -205,7 +212,7 @@ test('sidebar icon loads and navigation stays within expanded, collapsed and mob
 
 
 test('all workspace pages fit the remaining width when the sidebar expands', async ({page}) => {
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByRole('button', {name:'T-FX-GAP',exact:true})).toBeVisible();
   for (const width of [1280,1024]) {
     await page.setViewportSize({width,height:900});
@@ -227,7 +234,7 @@ test('all workspace pages fit the remaining width when the sidebar expands', asy
 });
 
 test('evaluation calendar blocks unavailable dates and offers 38 timezones', async ({page}) => {
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByText(/Available:/)).toBeVisible();
   await expect(page.getByText('Evaluation time (UTC)',{exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Evaluation date',exact:true}).click();
@@ -241,7 +248,7 @@ test('evaluation calendar blocks unavailable dates and offers 38 timezones', asy
 });
 
 test('calendar evaluation publishes a new run without duplicating controls', async ({page}) => {
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByText(/Available:/)).toBeVisible();
   const previous = page.url();
   await page.getByLabel('Evaluation local time',{exact:true}).fill('12:15');
@@ -253,7 +260,7 @@ test('calendar evaluation publishes a new run without duplicating controls', asy
 
 test('online date caps the calendar and deadlines use hours or days', async ({page}) => {
   await page.route('**/api/v1/time', route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({utc_now:'2026-10-14T12:30:00Z',source:'test://clock',stale:false})}));
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await expect(page.getByText(/Online time \(UTC\):/)).toBeVisible();
   await page.getByRole('button',{name:'Evaluation date',exact:true}).click();
   await expect(page.getByRole('button',{name:'2026-10-15',exact:true})).toBeDisabled();
@@ -272,7 +279,7 @@ test('readable trade aliases can be searched while research IDs stay available',
     payload.items = payload.items.map(t => ({...t, trade_label: `Trade example · ${t.trade_id}`, security_label: 'Sample equity 12', counterparty_label: 'Sample counterparty 8'}));
     await route.fulfill({response, json: payload});
   });
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   const trade = page.getByRole('button', {name:'Trade example · T-FX-GAP', exact:true});
   await expect(trade).toBeVisible();
   await page.getByRole('textbox', {name:'Search this page'}).fill('Sample equity 12');
@@ -348,7 +355,7 @@ test('funding cancellation stays tracked through refresh until actually stopped'
     status='CANCEL_REQUESTED';
     return route.fulfill({json:job()});
   });
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await page.getByRole('button',{name:'Funding',exact:true}).click();
   await page.getByRole('button',{name:'Recompute funding',exact:true}).click();
   await page.getByRole('button',{name:'Cancel job',exact:true}).click();
@@ -432,7 +439,7 @@ test('eligibility fails closed while settings change or validation is unavailabl
 test('funding disables incompatible timing models and explains why', async ({page}) => {
   const id='timing-'+'d'.repeat(20);
   await page.route('**/api/v1/timing-models?run_id=*',route=>route.fulfill({json:{items:[{model_id:id,eligible:false,reasons:['Training labels mature after this scenario starts']}]}}));
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await page.getByRole('button',{name:'Funding',exact:true}).click();
   await expect(page.getByText(/Unavailable timing model dddddd:/)).toContainText('Training labels mature after');
   await page.getByRole('combobox',{name:'FX timing model',exact:true}).click();
@@ -442,7 +449,7 @@ test('funding disables incompatible timing models and explains why', async ({pag
 test('task-first pages offer next actions and keep research details optional', async ({page}, testInfo) => {
   const runs=await (await page.request.get('/api/v1/runs')).json();
   const baseline=runs.items.find(r=>r.scenario_id==='three-trades-v1');
-  await page.goto('/?run='+baseline.run_id);
+  await page.goto('/?tab=Trades&run='+baseline.run_id);
   await expect(page.getByRole('button',{name:'T-FX-GAP',exact:true})).toBeVisible();
   await page.addStyleTag({content:'* { transition: none !important; animation: none !important; }'});
   for (const theme of ['Light','Dark']) {
@@ -502,7 +509,7 @@ test('global tokens reach shadcn portals and tables support keyboard scrolling',
   await page.setViewportSize({width: 390, height: 844});
   const runs = await (await page.request.get('/api/v1/runs')).json();
   const baseline = runs.items.find(run => run.scenario_id === 'three-trades-v1');
-  await page.goto('/?run=' + baseline.run_id);
+  await page.goto('/?tab=Trades&run=' + baseline.run_id);
   await expect(page.getByRole('button', {name: 'T-FX-GAP', exact: true})).toBeVisible();
   for (const theme of ['Light', 'Dark']) {
     await page.getByRole('button', {name: theme + ' theme', exact: true}).click();
@@ -636,7 +643,7 @@ test('timing health hides empty bins and explains single-class evidence', async 
   await page.route('**/api/v1/models',route=>route.fulfill({json:{items:[]}}));
   await page.route('**/api/v1/timing-models',route=>route.fulfill({json:{items:[{model_id:'timing-test'}]}}));
   await page.route('**/api/v1/timing-models/*/health',route=>route.fulfill({json:{timing_model_id:'timing-test',metrics:{count:660,brier_score:0,reliability_bins:Array.from({length:10},(_,i)=>({lower:i/10,upper:(i+1)/10,count:i===9?660:0,mean_probability:i===9?1:null,late_frequency:i===9?1:null}))}}}));
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await page.getByRole('button',{name:'Model health',exact:true}).click();
   await expect(page.getByText('All 660 evaluated observations',{exact:false})).toBeVisible();
   await expect(page.getByRole('columnheader',{name:'ROC AUC',exact:false})).toHaveCount(0);
@@ -654,7 +661,7 @@ test('funding allocation amounts trim raw decimal padding',async({page})=>{
     data.plan.allocations[0].expected_shortfall='5970.800000000000000000000';
     await route.fulfill({json:data});
   });
-  await page.goto('/');
+  await page.goto('/?tab=Trades');
   await page.getByRole('button',{name:'Funding',exact:true}).click();
   const table=page.locator('.allocation-table');
   await expect(table.getByRole('cell',{name:'130,525.06',exact:true})).toBeVisible();
@@ -727,7 +734,7 @@ test('evaluation minute precision respects subminute saved boundaries',async({pa
   });
   const runs=await (await page.request.get('/api/v1/runs')).json();
   const run=runs.items.find(r=>r.scenario_id==='three-trades-v1');
-  await page.goto('/?run='+run.run_id);
+  await page.goto('/?tab=Trades&run='+run.run_id);
   await expect(page.getByText(/Available:/)).toContainText('12:01');
   const input=page.getByLabel('Evaluation local time',{exact:true}),apply=page.getByRole('button',{name:'Apply evaluation',exact:true});
   await input.fill('12:00');await expect(apply).toBeDisabled();

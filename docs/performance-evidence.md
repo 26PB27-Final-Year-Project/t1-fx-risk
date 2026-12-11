@@ -66,3 +66,24 @@ require dated FX data. Use a fresh CLI process when comparing application caches
 This covers the UI's 20,000-trade ceiling. The lower-level generator's 100,000-trade
 ceiling and very large artifact catalogs have not been capacity-tested, and cold
 full validation remains materially slower than cached access.
+
+## 100,000-trade CLI capacity run — 11 December 2026
+
+Synthetic dataset `dataset-78a05de5197ea57178ba` was generated in the separate
+`capacity-artifacts-v2/` directory, then benchmarked three times per read operation
+on Windows 10 (build 26300), Python 3.11.18, NumPy 2.4.6, SciPy 1.17.1 and Pydantic
+2.14.1. Both models published successfully: `timing-c4d0a90326b4cd3f6d74` and
+`model-ae9b247b81c8501d5c36`.
+
+| Operation | First run | Later runs | Median |
+| --- | ---: | ---: | ---: |
+| Metadata-only catalogue | 0.0013 s | 0.0007, 0.0005 s | 0.0007 s |
+| Full eligibility read | 69.206 s | 3.010, 2.957 s | 3.010 s |
+| Timing training | 363.508 s | — | — |
+| Risk training | 361.638 s | — | — |
+
+The immutable evidence is `capacity-artifacts-v2/benchmark-100k.json`; its code
+hash is `148d7f7ca8944663cc5eefe1aaf8ccd8967c01228d094ec3b78be92433206ad4`.
+This host did not expose peak RSS to the benchmark process, so memory is recorded
+as unavailable rather than estimated. The result verifies the 100,000-trade CLI
+limit; the dashboard maximum remains 20,000 trades until a separate product decision.

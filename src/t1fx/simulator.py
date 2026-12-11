@@ -30,6 +30,7 @@ class SimulationResult:
     bridge_costs: dict[Bucket, Decimal] = field(default_factory=dict)
     bridge_outstanding_minor: dict[Bucket, int] = field(default_factory=dict)
     fx_source_ledger: Ledger | None = None
+    fx_claims_minor: dict[str, int] = field(default_factory=dict)
 
 
 def simulate(
@@ -45,10 +46,16 @@ def simulate(
     if any(type(amount) is not int or amount < 0 for amount in funding.values()):
         raise ValueError("Funding must be nonnegative integer minor units")
     ledger = Ledger(scenario.opening_cash)
-    source_buckets = {s.source_id: Bucket(cash_pool_id='FXSOURCE:'+s.source_id, currency=s.currency)
-                      for s in scenario.funding_sources}
-    source_ledger = Ledger(tuple(OpeningCash(bucket=source_buckets[s.source_id], amount_minor=s.capacity_minor)
-                                 for s in scenario.funding_sources))
+    source_buckets = {
+        s.source_id: Bucket(cash_pool_id="FXSOURCE:" + s.source_id, currency=s.currency)
+        for s in scenario.funding_sources
+    }
+    source_ledger = Ledger(
+        tuple(
+            OpeningCash(bucket=source_buckets[s.source_id], amount_minor=s.capacity_minor)
+            for s in scenario.funding_sources
+        )
+    )
     states = {trade.trade_id: TradeState() for trade in scenario.trades}
     trades = {trade.trade_id: trade for trade in scenario.trades}
     legs = {leg.fx_leg_id: leg for leg in scenario.fx_legs}
@@ -61,12 +68,18 @@ def simulate(
     serial = 0
     scheduled_attempts: set[tuple[datetime, Bucket]] = set()
     by_bucket: dict[Bucket, list] = {}
-    for trade in sorted(scenario.trades, key=lambda t: (
-        t.contractual_deadline_at, t.executed_at, t.trade_id,
-    )):
+    for trade in sorted(
+        scenario.trades,
+        key=lambda t: (
+            t.contractual_deadline_at,
+            t.executed_at,
+            t.trade_id,
+        ),
+    ):
         by_bucket.setdefault(trade.bucket, []).append(trade)
-    first_open = {bucket: min(t.settlement_open_at for t in rows)
-                  for bucket, rows in by_bucket.items()}
+    first_open = {
+        bucket: min(t.settlement_open_at for t in rows) for bucket, rows in by_bucket.items()
+    }
 
     def push(at, phase, kind, payload, sequence=0, identifier=""):
         nonlocal serial
@@ -75,7 +88,11 @@ def simulate(
 
     def attempt(at, bucket):
         key = (at, bucket)
-        if bucket in first_open and first_open[bucket] <= at <= end and key not in scheduled_attempts:
+        if (
+            bucket in first_open
+            and first_open[bucket] <= at <= end
+            and key not in scheduled_attempts
+        ):
             scheduled_attempts.add(key)
             push(at, 2, "attempt", bucket)
 
@@ -84,7 +101,7 @@ def simulate(
     for leg in scenario.fx_legs:
         # Source commitments are prefunded. Booking spends that source balance;
         # a missing target receipt leaves an outstanding FX claim, not a refund.
-        push(max(scenario.starts_at, leg.booked_at), -1, 'fx_source', leg)
+        push(max(scenario.starts_at, leg.booked_at), -1, "fx_source", leg)
     for trade in scenario.trades:
         attempt(trade.settlement_open_at, trade.bucket)
         push(trade.contractual_deadline_at, 3, "deadline", trade.trade_id)
@@ -97,13 +114,36 @@ def simulate(
     push(end, 4, "end", None)
     outstanding: dict[Bucket, int] = {}
     bridge_costs: dict[Bucket, Decimal] = {}
+    fx_claims: dict[str, int] = {}
     last_at = scenario.starts_at
 
+    def repay(bucket: Bucket, at: datetime, *, buffer: int = 0):
+        """Repay only free cash; reservations and exogenous receipts stay intact."""
+        amount = min(max(ledger.free(bucket) - buffer, 0), outstanding.get(bucket, 0))
+        if amount:
+            ledger.post(
+                Posting(
+                    posting_id=f"repay:{bucket.key}:{at.isoformat()}",
+                    bucket=bucket,
+                    amount_minor=-amount,
+                    effective_at=at,
+                    available_at=at,
+                    kind="BRIDGE_REPAYMENT",
+                    source_ref="policy",
+                )
+            )
+            outstanding[bucket] -= amount
+
     def emit(kind: EventType, trade_id: str, at: datetime, known_at: datetime | None = None):
-        recorded.append(Event(
-            event_id=f"derived:{kind}:{trade_id}", event_type=kind, trade_id=trade_id,
-            event_time=at, available_at=known_at or at,
-        ))
+        recorded.append(
+            Event(
+                event_id=f"derived:{kind}:{trade_id}",
+                event_type=kind,
+                trade_id=trade_id,
+                event_time=at,
+                available_at=known_at or at,
+            )
+        )
 
     def blockers(trade, state):
         reasons = []
@@ -129,26 +169,44 @@ def simulate(
         elapsed = Decimal(str((at - last_at).total_seconds())) / Decimal(86400)
         for bucket, amount in outstanding.items():
             bridge_costs[bucket] = bridge_costs.get(bucket, Decimal(0)) + (
-                whole(amount, bucket.currency) * scenario.costs.annual_bridge_rate
-                * elapsed / scenario.costs.day_count
+                whole(amount, bucket.currency)
+                * scenario.costs.annual_bridge_rate
+                * elapsed
+                / scenario.costs.day_count
             )
         last_at = at
-        if kind == 'fx_source':
+        if kind == "fx_source":
             leg = payload
-            source_ledger.post(Posting(posting_id='fx-source:'+leg.fx_leg_id,
-                bucket=source_buckets[leg.funding_source_id], amount_minor=-leg.sell_amount_minor,
-                effective_at=at, available_at=max(at, leg.available_at),
-                kind='FX_SOURCE_DEBIT', source_ref=leg.fx_leg_id))
+            source_ledger.post(
+                Posting(
+                    posting_id="fx-source:" + leg.fx_leg_id,
+                    bucket=source_buckets[leg.funding_source_id],
+                    amount_minor=-leg.sell_amount_minor,
+                    effective_at=at,
+                    available_at=max(at, leg.available_at),
+                    kind="FX_SOURCE_DEBIT",
+                    source_ref=leg.fx_leg_id,
+                )
+            )
+            # Debit creates a receivable until the target-currency receipt posts.
+            fx_claims[leg.fx_leg_id] = leg.buy_amount_minor
         elif kind == "event":
             event = payload
             recorded.append(event)
             if event.event_type == EventType.FX_CREDITED:
                 leg = legs[event.fx_leg_id]
-                ledger.post(Posting(
-                    posting_id=event.event_id, bucket=leg.bucket,
-                    amount_minor=leg.buy_amount_minor, effective_at=at,
-                    available_at=event.available_at, kind="FX_CREDIT", source_ref=leg.fx_leg_id,
-                ))
+                ledger.post(
+                    Posting(
+                        posting_id=event.event_id,
+                        bucket=leg.bucket,
+                        amount_minor=leg.buy_amount_minor,
+                        effective_at=at,
+                        available_at=event.available_at,
+                        kind="FX_CREDIT",
+                        source_ref=leg.fx_leg_id,
+                    )
+                )
+                fx_claims.pop(leg.fx_leg_id, None)
             else:
                 state = states[event.trade_id]
                 if event.event_type in (EventType.SSI_VALID, EventType.SSI_MISMATCH):
@@ -167,7 +225,9 @@ def simulate(
                         state.used_fallback = at > trade.affirmation_cutoff_at
                         delay = scenario.fallback_delay_minutes if state.used_fallback else 0
                         push(at + timedelta(minutes=delay), 0, "instruct", event)
-            bucket = legs[event.fx_leg_id].bucket if event.fx_leg_id else trades[event.trade_id].bucket
+            bucket = (
+                legs[event.fx_leg_id].bucket if event.fx_leg_id else trades[event.trade_id].bucket
+            )
             attempt(at, bucket)
         elif kind == "instruct":
             state = states[payload.trade_id]
@@ -177,23 +237,38 @@ def simulate(
         elif kind == "fund":
             for bucket, amount in sorted(funding.items(), key=lambda item: item[0].key):
                 if amount:
-                    ledger.post(Posting(
-                        posting_id=f"bridge:{bucket.key}", bucket=bucket, amount_minor=amount,
-                        effective_at=at, available_at=at, kind="BRIDGE_DRAW", source_ref="policy",
-                    ))
+                    ledger.post(
+                        Posting(
+                            posting_id=f"bridge:{bucket.key}",
+                            bucket=bucket,
+                            amount_minor=amount,
+                            effective_at=at,
+                            available_at=at,
+                            kind="BRIDGE_DRAW",
+                            source_ref="policy",
+                        )
+                    )
                     outstanding[bucket] = amount
                     attempt(at, bucket)
         elif kind == "attempt":
             scheduled_attempts.discard((at, payload))
             for trade in by_bucket[payload]:
                 state = states[trade.trade_id]
-                if (state.settled_at or at < trade.settlement_open_at
-                        or not route_open(trade, at) or blockers(trade, state)):
+                if (
+                    state.settled_at
+                    or at < trade.settlement_open_at
+                    or not route_open(trade, at)
+                    or blockers(trade, state)
+                ):
                     continue
                 ledger.reserve(trade.trade_id, trade.bucket, trade.settlement_amount_minor)
                 ledger.settle(trade.trade_id, at)
                 state.settled_at = at
                 emit(EventType.SETTLED, trade.trade_id, at)
+                if scenario.bridge_repayment_policy == "on-settlement-v1":
+                    repay(trade.bucket, at)
+                elif scenario.bridge_repayment_policy == "above-buffer-v1":
+                    repay(trade.bucket, at, buffer=scenario.bridge_repayment_buffer_minor)
         elif kind == "deadline":
             state = states[payload]
             state.failed = state.settled_at is None
@@ -202,13 +277,7 @@ def simulate(
                 emit(EventType.DEADLINE_FAILED, payload, at)
         elif kind == "end" and end == scenario.ends_at:
             for bucket, amount in outstanding.items():
-                repayment = min(ledger.free(bucket), amount)
-                if repayment:
-                    ledger.post(Posting(
-                        posting_id=f"repay:{bucket.key}", bucket=bucket, amount_minor=-repayment,
-                        effective_at=at, available_at=at, kind="BRIDGE_REPAYMENT", source_ref="policy",
-                    ))
-                    outstanding[bucket] -= repayment
+                repay(bucket, at)
 
     ledger.assert_conserved()
     source_ledger.assert_conserved()
@@ -216,20 +285,39 @@ def simulate(
     outcomes = []
     for trade in scenario.trades:
         state = states[trade.trade_id]
-        late_days = max(Decimal(0), Decimal(str(
-            ((state.settled_at or end) - trade.contractual_deadline_at).total_seconds()
-        )) / Decimal(86400))
-        outcomes.append(Outcome(
-            trade_id=trade.trade_id, missed_contractual_deadline=state.failed,
-            settled_at=state.settled_at, failure_reasons=state.reasons,
-            recovered_late=bool(state.failed and state.settled_at),
-            censored=state.settled_at is None,
-            late_cost=whole(trade.settlement_amount_minor, trade.bucket.currency)
-            * scenario.costs.daily_late_rate * late_days,
-            route_fee=whole(scenario.costs.fallback_fee_minor, trade.bucket.currency)
-            if state.used_fallback else Decimal(0),
-            currency=trade.bucket.currency,
-        ))
+        late_days = max(
+            Decimal(0),
+            Decimal(
+                str(((state.settled_at or end) - trade.contractual_deadline_at).total_seconds())
+            )
+            / Decimal(86400),
+        )
+        outcomes.append(
+            Outcome(
+                trade_id=trade.trade_id,
+                missed_contractual_deadline=state.failed,
+                settled_at=state.settled_at,
+                failure_reasons=state.reasons,
+                recovered_late=bool(state.failed and state.settled_at),
+                censored=state.settled_at is None,
+                late_cost=whole(trade.settlement_amount_minor, trade.bucket.currency)
+                * scenario.costs.daily_late_rate
+                * late_days,
+                route_fee=whole(scenario.costs.fallback_fee_minor, trade.bucket.currency)
+                if state.used_fallback
+                else Decimal(0),
+                currency=trade.bucket.currency,
+            )
+        )
     return SimulationResult(
-        scenario, end, ledger, recorded, states, outcomes, bridge_costs, outstanding, source_ledger,
+        scenario,
+        end,
+        ledger,
+        recorded,
+        states,
+        outcomes,
+        bridge_costs,
+        outstanding,
+        source_ledger,
+        fx_claims,
     )

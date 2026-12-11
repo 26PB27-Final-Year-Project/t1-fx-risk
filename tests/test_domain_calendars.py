@@ -10,8 +10,11 @@ from t1fx.fixtures import instant, three_trade_scenario
 
 def profile(**overrides):
     return CalendarProfile(
-        profile_id="test-v1", timezone="America/New_York",
-        valid_from=date(2026, 1, 1), valid_to=date(2026, 12, 31), **overrides,
+        profile_id="test-v1",
+        timezone="America/New_York",
+        valid_from=date(2026, 1, 1),
+        valid_to=date(2026, 12, 31),
+        **overrides,
     )
 
 
@@ -34,8 +37,9 @@ def test_naive_trade_time_rejected_and_offsets_normalized():
 
 
 def test_calendar_weekend_holiday_dst_and_early_close():
-    calendar = profile(holidays=frozenset({date(2026, 10, 12)}),
-                       early_closes={date(2026, 11, 27): time(13)})
+    calendar = profile(
+        holidays=frozenset({date(2026, 10, 12)}), early_closes={date(2026, 11, 27): time(13)}
+    )
     assert calendar.settlement_date(date(2026, 10, 9)) == date(2026, 10, 13)
     assert calendar.cutoff_at(date(2026, 10, 30), "affirmation") == instant("2026-10-31T01:00:00Z")
     assert calendar.cutoff_at(date(2026, 11, 2), "affirmation") == instant("2026-11-03T02:00:00Z")
@@ -86,12 +90,13 @@ def test_payment_holiday_has_no_settlement_cutoff_but_allows_trading():
     day = date(2026, 11, 11)
     calendar = profile(settlement_holidays=frozenset({day}))
     assert calendar.is_business_day(day)
-    assert calendar.cutoff_at(day, 'affirmation')
-    with pytest.raises(ValueError, match='closed payment day'):
-        calendar.cutoff_at(day, 'settlement')
+    assert calendar.cutoff_at(day, "affirmation")
+    with pytest.raises(ValueError, match="closed payment day"):
+        calendar.cutoff_at(day, "settlement")
 
 
 def test_local_instant_rejects_attached_timezone():
     from datetime import UTC
-    with pytest.raises(ValueError, match='timezone-naive'):
-        local_instant(date(2026, 10, 13), time(12,tzinfo=UTC), 'Asia/Kolkata')
+
+    with pytest.raises(ValueError, match="timezone-naive"):
+        local_instant(date(2026, 10, 13), time(12, tzinfo=UTC), "Asia/Kolkata")

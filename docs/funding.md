@@ -44,6 +44,11 @@ Model bundles under `artifacts/timing_models/` are immutable, content addressed 
 
 Forecast quality is limited by synthetic training coverage. Missing receipts are treated conservatively; this is not a survival estimator for censoring. Route/state classifiers, separate probability calibration, fitted correlation, rolling liquidity, and timing-model-error studies remain future work; multi-day budget/shared-shock studies and paired intervals are available in Experiments. The default comparison uses USD settlement and dated Frankfurter valuation rates. Standalone funding optimization retains explicit currency conversion support. The original smoke configuration often expects FX after the settlement deadline, so its policy results may be identical even with timing scenarios; the acceptance tests include a receipt expected exactly at the deadline where timing uncertainty changes the allocation and realised outcome.
 
+Bridge repayment is now an explicit scenario policy. Existing and generated scenarios
+default to `horizon-v1`, which preserves historical replay behaviour. New scenarios
+may declare `on-settlement-v1` or `above-buffer-v1`; both repay only genuinely free
+cash and never change an exogenous FX receipt or a cash reservation.
+
 ## Source-currency accounting
 
 New runs publish `fx_source_ledger.json`, also exposed by the funding API and

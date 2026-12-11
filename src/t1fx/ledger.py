@@ -53,8 +53,13 @@ class Ledger:
             raise ValueError("Unknown active reservation")
         bucket, amount = self.reservations[reservation_id]
         posting = Posting(
-            posting_id=posting_id, bucket=bucket, amount_minor=-amount,
-            effective_at=at, available_at=at, kind="SETTLEMENT", source_ref=reservation_id,
+            posting_id=posting_id,
+            bucket=bucket,
+            amount_minor=-amount,
+            effective_at=at,
+            available_at=at,
+            kind="SETTLEMENT",
+            source_ref=reservation_id,
         )
         del self.reservations[reservation_id]
         try:

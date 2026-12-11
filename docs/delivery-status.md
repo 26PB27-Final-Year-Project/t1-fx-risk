@@ -39,6 +39,18 @@ were preserved. New live study artifacts are in `artifacts/release-study/`.
 
 ## Verification
 
+- Calendar bundle update, 11 December 2026: **174 passed, 1 skipped**; production
+  frontend build passed. The focused INR sourced-calendar test covers a published
+  closure, a substitute closure, an open weekday, unpublished-year rejection and
+  preservation of the original assumption bundle.
+- Public CI check, 11 December 2026: GitHub Actions `engine` run 46448355995 on
+  `03e2006` succeeded for Ubuntu, Windows, macOS and dashboard browser jobs; see
+  [CI verification](ci-verification-2026-12-11.md).
+- 100,000-trade capacity check, 11 December 2026: a separate synthetic artifact
+  completed the prescribed three-repeat benchmark and both model publications;
+  see [performance evidence](performance-evidence.md). Peak RSS was unavailable
+  on the measured host and is explicitly recorded as such.
+
 - Full backend: **173 passed**, one existing Starlette/httpx deprecation warning.
 - After final external-input and workspace guards: **8 targeted checks passed**.
 - Browser acceptance uses separate workspaces per browser. The final full
@@ -61,9 +73,9 @@ were preserved. New live study artifacts are in `artifacts/release-study/`.
 
 | Item | Remaining work / reason |
 | --- | --- |
-| Fully verified calendar coverage | Route-specific INR FX calendar and subsequently published CAD/JPY years; domestic RTGS/public holidays cannot substitute for these. |
+| Fully verified calendar coverage | CCIL-published INR closures are implemented through 2026 in the opt-in `global-2026-2027-ccil` bundle. Later INR/CAD/JPY years still need published primary-source coverage; domestic RTGS/public holidays cannot substitute. |
 | Broader research populations | Timing/cost, near-deadline, liquidity and operational campaigns are complete. More populations, market periods and independent empirical validation remain. |
-| Performance at all supported limits | UI-limit 20,000-trade training and process RSS are measured. CLI-limit 100,000-trade and large-catalog capacity runs remain; cold full validation still costs substantially more than cached access. |
+| Performance at all supported limits | UI-limit 20,000-trade and CLI-limit 100,000-trade training are measured. Cold full validation still costs substantially more than cached access; dashboard input remains capped at 20,000 trades. |
 | Real settlement validation | Import/evaluation tooling is implemented. Authentic anonymized deadlines, observations and reference-policy outcomes have not been supplied; synthetic examples cannot establish empirical validity. |
 | More advanced timing model | Separately calibrated predictive timing and fitted dependence remain extensions. |
 | Treasury/accounting expansion | Source booking debits and target receipt credits now have separate conserved cash ledgers. Rolling balances, counterparty receivable accounting and richer repayment policies remain. |

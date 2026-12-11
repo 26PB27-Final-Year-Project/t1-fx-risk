@@ -18,14 +18,21 @@ def test_eur_demo_uses_all_funding_currencies_and_eur_budget(tmp_path):
     scenario = demo_scenario()
     from datetime import timedelta
     from zoneinfo import ZoneInfo
+
     from t1fx.fixtures import current_utc
+
     today = current_utc().astimezone(ZoneInfo("America/New_York")).date()
-    assert all(today-timedelta(days=29) <= trade.executed_at.date() <= today
-               for trade in scenario.trades)
+    assert all(
+        today - timedelta(days=29) <= trade.executed_at.date() <= today for trade in scenario.trades
+    )
     assert len({trade.executed_at.date() for trade in scenario.trades}) > 10
     assert {trade.bucket.currency for trade in scenario.trades} == {"USD"}
     assert {source.currency for source in scenario.funding_sources} == {
-        "EUR", "CAD", "GBP", "JPY", "INR",
+        "EUR",
+        "CAD",
+        "GBP",
+        "JPY",
+        "INR",
     }
     store = RunStore(tmp_path)
     report = run_comparison(scenario, 3_000_000, store)
@@ -35,9 +42,13 @@ def test_eur_demo_uses_all_funding_currencies_and_eur_budget(tmp_path):
         rates = store.read(run["run_id"], "fx_rates.json")
         assert rates["base_currency"] == "USD"
         assert store.read(run["run_id"], "funding_plan.json")["base_currency"] == "USD"
-        assert all(datetime.fromisoformat(row['as_of']) >= next(
-            trade.executed_at for trade in scenario.trades if trade.trade_id == row['trade_id']
-        ) for row in store.read(run['run_id'], 'snapshots.json'))
+        assert all(
+            datetime.fromisoformat(row["as_of"])
+            >= next(
+                trade.executed_at for trade in scenario.trades if trade.trade_id == row["trade_id"]
+            )
+            for row in store.read(run["run_id"], "snapshots.json")
+        )
 
 
 def test_evaluation_calendar_job_and_timezone_validation(demo):
@@ -45,26 +56,37 @@ def test_evaluation_calendar_job_and_timezone_validation(demo):
 
     store, report, client = demo
     run_id = report["runs"][0]["run_id"]
-    body = {"liquidity_limit": "30000", "evaluation_local": "2026-10-14T18:00:00",
-            "evaluation_timezone": "Asia/Kolkata"}
-    response = client.post(f"/api/v1/runs/{run_id}/funding/recompute", json=body,
-                           headers={"Idempotency-Key": "evaluation-test"})
+    body = {
+        "liquidity_limit": "30000",
+        "evaluation_local": "2026-10-14T18:00:00",
+        "evaluation_timezone": "Asia/Kolkata",
+    }
+    response = client.post(
+        f"/api/v1/runs/{run_id}/funding/recompute",
+        json=body,
+        headers={"Idempotency-Key": "evaluation-test"},
+    )
     assert response.status_code == 202, response.text
     assert work_once(store.root)
-    job = client.get('/api/v1/jobs/' + response.json()['job_id']).json()
-    assert job['status'] == 'SUCCEEDED', job
-    updated = store.manifest(job['result']['runs'][0]['run_id'])
-    assert updated['decision_at'].startswith('2026-10-14T12:30:00')
-    for change in ({"evaluation_timezone": "invalid/zone"},
-                   {"evaluation_local": "2020-01-01T00:00:00"}):
-        response = client.post(f"/api/v1/runs/{run_id}/funding/recompute", json=body | change,
-                               headers={"Idempotency-Key": "invalid-evaluation"})
+    job = client.get("/api/v1/jobs/" + response.json()["job_id"]).json()
+    assert job["status"] == "SUCCEEDED", job
+    updated = store.manifest(job["result"]["runs"][0]["run_id"])
+    assert updated["decision_at"].startswith("2026-10-14T12:30:00")
+    for change in (
+        {"evaluation_timezone": "invalid/zone"},
+        {"evaluation_local": "2020-01-01T00:00:00"},
+    ):
+        response = client.post(
+            f"/api/v1/runs/{run_id}/funding/recompute",
+            json=body | change,
+            headers={"Idempotency-Key": "invalid-evaluation"},
+        )
         assert response.status_code == 422
-        if 'evaluation_local' in change:
-            message = response.json()['message']
-            assert 'Choose an evaluation time' in message
-            assert '2026' in message
-            assert 'pydantic' not in message.lower()
+        if "evaluation_local" in change:
+            message = response.json()["message"]
+            assert "Choose an evaluation time" in message
+            assert "2026" in message
+            assert "pydantic" not in message.lower()
 
 
 @pytest.fixture
@@ -84,21 +106,23 @@ def test_pipeline_repeat_is_identical_and_policies_share_scenario(demo):
     costs = {row["policy_id"]: Decimal(row["total_cost"]) for row in report["runs"]}
     assert costs["scenario-lp-v1"] < costs["fixed-0"]
     assert costs["scenario-lp-v1"] == costs["fixed-1"]
-    assert costs["fixed-0.5"] > costs["fixed-0"]  # Whole-trade settlement makes partial reserves costly.
+    assert (
+        costs["fixed-0.5"] > costs["fixed-0"]
+    )  # Whole-trade settlement makes partial reserves costly.
 
 
 def test_run_tampering_detected_and_partial_directories_hidden(demo):
     store, report, _ = demo
     run_id = report["runs"][0]["run_id"]
-    path = store.root/"runs"/run_id/"metrics.json"
+    path = store.root / "runs" / run_id / "metrics.json"
     path.write_text('{"tampered":true}')
     with pytest.raises(ArtifactError, match="checksum"):
         store.validate(run_id)
-    (store.root/"runs"/".staging-incomplete").mkdir()
+    (store.root / "runs" / ".staging-incomplete").mkdir()
     assert len(store.list_runs()) == 4
     with pytest.raises(ArtifactError):
         store.manifest("../../private")
-    manifest_path = store.root/"runs"/run_id/"manifest.json"
+    manifest_path = store.root / "runs" / run_id / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     manifest["policy_id"] = "modified-policy"
     manifest_path.write_text(json.dumps(manifest))
@@ -117,7 +141,9 @@ def test_api_trade_list_detail_funding_and_money_serialization(demo):
     assert first["settlement_amount"] == "30000.00"
     assert first["prediction"]["p_fail_any"] is None
     assert page["reference_policy_id"] == "fixed-0"
-    next_page = client.get(f"/api/v1/runs/{run_id}/trades", params={"cursor": page["next_cursor"]}).json()
+    next_page = client.get(
+        f"/api/v1/runs/{run_id}/trades", params={"cursor": page["next_cursor"]}
+    ).json()
     assert len(next_page["items"]) == 2
     detail = client.get(f"/api/v1/runs/{run_id}/trades/T-FX-GAP").json()
     assert detail["outcome"]["missed_contractual_deadline"] is False
@@ -155,20 +181,39 @@ def test_readiness_requires_artifacts_and_openapi_is_available(tmp_path):
 
 
 def test_cli_fixture_and_custom_scenario_pipeline(tmp_path, capsys):
-    fixture = tmp_path/"fixture.json"
+    fixture = tmp_path / "fixture.json"
     main(["write-fixture", "--output", str(fixture)])
     assert json.loads(fixture.read_text())["scenario_id"] == "three-trades-v1"
     capsys.readouterr()
-    main(["--artifacts", str(tmp_path/"artifacts"), "simulate", "--scenario", str(fixture), "--budget", "0"])
+    main(
+        [
+            "--artifacts",
+            str(tmp_path / "artifacts"),
+            "simulate",
+            "--scenario",
+            str(fixture),
+            "--budget",
+            "0",
+        ]
+    )
     report = json.loads(capsys.readouterr().out)
     assert all(row["failed_count"] == 1 for row in report["runs"])
-    main(["--artifacts", str(tmp_path/"artifacts"), "validate", "--run", report["runs"][0]["run_id"]])
+    main(
+        [
+            "--artifacts",
+            str(tmp_path / "artifacts"),
+            "validate",
+            "--run",
+            report["runs"][0]["run_id"],
+        ]
+    )
     assert "Validated" in capsys.readouterr().out
     assert usd_minor("12.34") == 1234
 
 
 def test_watchlist_currency_matches_funding_and_preserves_original_amount(tmp_path):
     from t1fx.fixtures import demo_scenario
+
     scenario = demo_scenario()
     report = run_comparison(scenario, 3_000_000, RunStore(tmp_path))
     client = TestClient(create_app(tmp_path))
@@ -180,48 +225,69 @@ def test_watchlist_currency_matches_funding_and_preserves_original_amount(tmp_pa
         assert response.status_code == 200
         rows = response.json()["items"]
         assert rows
-        assert all(row["currency"] == currency or any(fx["sell_currency"] == currency for fx in row["fx_conversions"]) for row in rows)
+        assert all(
+            row["currency"] == currency
+            or any(fx["sell_currency"] == currency for fx in row["fx_conversions"])
+            for row in rows
+        )
         assert all(Decimal(row["settlement_amount"]) > 0 for row in rows)
-    assert any(row["observed_settled"] and Decimal(row["remaining_obligation"]) == 0 for row in page["items"])
+    assert any(
+        row["observed_settled"] and Decimal(row["remaining_obligation"]) == 0
+        for row in page["items"]
+    )
 
 
 def test_small_demo_spans_window_and_decision_never_exceeds_online_time(monkeypatch):
     from datetime import datetime
+
     from t1fx.fixtures import demo_scenario
-    now = datetime.fromisoformat('2026-11-06T01:00:00+00:00')
-    monkeypatch.setattr('t1fx.fixtures.current_utc', lambda: now)
+
+    now = datetime.fromisoformat("2026-11-06T01:00:00+00:00")
+    monkeypatch.setattr("t1fx.fixtures.current_utc", lambda: now)
     scenario = demo_scenario(3)
     assert scenario.decision_at <= now
-    assert (max(t.executed_at for t in scenario.trades) - min(t.executed_at for t in scenario.trades)).days >= 27
-    assert all(leg.trade_id in {trade.trade_id for trade in scenario.trades} for leg in scenario.fx_legs)
+    assert (
+        max(t.executed_at for t in scenario.trades) - min(t.executed_at for t in scenario.trades)
+    ).days >= 27
+    assert all(
+        leg.trade_id in {trade.trade_id for trade in scenario.trades} for leg in scenario.fx_legs
+    )
 
 
 def test_generated_watchlist_has_readable_labels_and_retains_research_ids(tmp_path):
     from pathlib import Path
+
     from t1fx.generation import generate_day, load_config
-    config = load_config(Path('configs/generation/smoke.json'))
-    scenario = generate_day(config, config.start_date, 10, 'test').scenario
+
+    config = load_config(Path("configs/generation/smoke.json"))
+    scenario = generate_day(config, config.start_date, 10, "test").scenario
     report = run_comparison(scenario, 0, RunStore(tmp_path))
     client = TestClient(create_app(tmp_path))
-    items = client.get(f"/api/v1/runs/{report['runs'][0]['run_id']}/trades").json()['items']
+    items = client.get(f"/api/v1/runs/{report['runs'][0]['run_id']}/trades").json()["items"]
     assert len(items) == 10
-    assert all(t['trade_label'].startswith('Trade ') and t['security_label'].startswith('Sample equity ') for t in items)
-    assert {t['trade_id'] for t in items} == {t.trade_id for t in scenario.trades}
-    assert all(t['counterparty_label'].startswith('Sample counterparty ') for t in items)
+    assert all(
+        t["trade_label"].startswith("Trade ") and t["security_label"].startswith("Sample equity ")
+        for t in items
+    )
+    assert {t["trade_id"] for t in items} == {t.trade_id for t in scenario.trades}
+    assert all(t["counterparty_label"].startswith("Sample counterparty ") for t in items)
 
 
 def test_probability_sorted_page_returns_its_forecast_without_extra_inference(demo, monkeypatch):
     from unittest.mock import Mock
+
     store, report, client = demo
     model = Mock()
     model.predict.side_effect = lambda rows, trades: [
-        {'trade_id': row['trade_id'], 'p_fail_any': .25, 'explanation': {}}
-        for row in rows]
-    monkeypatch.setattr('t1fx.api.RiskModel', Mock(return_value=model))
-    run = report['runs'][0]['run_id']
-    response = client.get(f'/api/v1/runs/{run}/trades?sort=probability&model_id=selected')
+        {"trade_id": row["trade_id"], "p_fail_any": 0.25, "explanation": {}} for row in rows
+    ]
+    monkeypatch.setattr("t1fx.api.RiskModel", Mock(return_value=model))
+    run = report["runs"][0]["run_id"]
+    response = client.get(f"/api/v1/runs/{run}/trades?sort=probability&model_id=selected")
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data['model_predictions']
-    assert {row['trade_id'] for row in data['model_predictions']} <= {row['trade_id'] for row in data['items']}
+    assert data["model_predictions"]
+    assert {row["trade_id"] for row in data["model_predictions"]} <= {
+        row["trade_id"] for row in data["items"]
+    }
     assert model.predict.call_count == 1

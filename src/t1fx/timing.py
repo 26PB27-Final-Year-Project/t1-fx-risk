@@ -19,6 +19,8 @@ from t1fx.domain import Contract, FXLeg
 from t1fx.storage import ArtifactError, canonical_bytes, digest
 
 METHOD = "empirical-route-survival-v1"
+CALIBRATED_METHOD = "calibrated-route-timing-v1"
+METHODS = {METHOD, CALIBRATED_METHOD}
 
 
 def timestamp(value):
@@ -32,16 +34,20 @@ class TimingModel(Contract):
     # Route is the observable sell/buy pair; no hidden generator attributes.
     delays_seconds: dict[str, tuple[float | None, ...]]
     training_count: int = Field(gt=0)
+    calibration_bins: tuple[tuple[float, float, float], ...] = ()
 
     @model_validator(mode="after")
     def valid_support(self):
-        if (not self.delays_seconds or any(not values for values in self.delays_seconds.values())
-                or sum(map(len, self.delays_seconds.values())) != self.training_count):
+        if (
+            not self.delays_seconds
+            or any(not values for values in self.delays_seconds.values())
+            or sum(map(len, self.delays_seconds.values())) != self.training_count
+        ):
             raise ValueError("Timing training count must match nonempty route distributions")
         return self
 
     def support(self, leg: FXLeg, as_of: datetime):
-        if self.method != METHOD:
+        if self.method not in METHODS:
             raise ValueError("Unsupported timing model method")
         if as_of.tzinfo is None or as_of <= self.trained_through:
             raise ValueError("Timing inference must follow training-label maturity")
@@ -50,14 +56,26 @@ class TimingModel(Contract):
         route = f"{leg.sell_currency}/{leg.bucket.currency}"
         if route not in self.delays_seconds:
             raise ValueError(f"Timing model has no training observations for route {route}")
-        arrivals = [None if delay is None else leg.expected_credit_at + timedelta(seconds=delay)
-                    for delay in self.delays_seconds[route]]
+        arrivals = [
+            None if delay is None else leg.expected_credit_at + timedelta(seconds=delay)
+            for delay in self.delays_seconds[route]
+        ]
         # An unposted receipt is conditioned on survival through decision time.
         arrivals = [arrival for arrival in arrivals if arrival is None or arrival > as_of]
         # Outside empirical support, never invent a certain near-term receipt.
         return sorted(arrival for arrival in arrivals if arrival is not None) + [
             None for arrival in arrivals if arrival is None
         ] or [None]
+
+    def late_probability(self, leg: FXLeg, as_of: datetime, target: datetime) -> float:
+        support = self.support(leg, as_of)
+        raw = sum(value is None or value > target for value in support) / len(support)
+        if self.method != CALIBRATED_METHOD:
+            return raw
+        for lower, upper, observed in self.calibration_bins:
+            if lower <= raw <= upper:
+                return observed
+        return raw
 
 
 def publish_model(root: Path, model: TimingModel, metrics: dict) -> str:
@@ -87,14 +105,14 @@ def load_model(root: Path, model_id: str):
         if f"timing-{digest(payload)[:20]}" != model_id:
             raise ValueError("Timing model checksum mismatch")
         model = TimingModel.model_validate(payload["model"])
-        if model.method != METHOD:
+        if model.method not in METHODS:
             raise ValueError("Unsupported timing model method")
         return model, payload["metrics"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ArtifactError(f"Timing model unavailable: {exc}") from exc
 
 
-def train_timing(root: Path, dataset_id: str):
+def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
     from t1fx.datasets import validate_dataset
 
     manifest = validate_dataset(root, dataset_id, reuse_verified=True)
@@ -106,22 +124,58 @@ def train_timing(root: Path, dataset_id: str):
     legs, events, outcomes = rows("fx_legs"), rows("events"), rows("outcomes")
     credits = {row["fx_leg_id"]: row for row in events if row["event_type"] == "FX_CREDITED"}
     training = [leg for leg in legs if leg["split"] == "train"]
-    maturity = max(timestamp(row["outcome_known_at"]) for row in outcomes if row["split"] == "train")
+    maturity = max(
+        timestamp(row["outcome_known_at"]) for row in outcomes if row["split"] == "train"
+    )
     delays = {}
     for leg in training:
         credit = credits.get(leg["fx_leg_id"])
         if credit and timestamp(credit["available_at"]) > maturity:
             raise ValueError("Training FX label is not mature")
-        delay = ((timestamp(credit["available_at"]) - timestamp(leg["expected_credit_at"])).total_seconds()
-                 if credit else None)
+        delay = (
+            (
+                timestamp(credit["available_at"]) - timestamp(leg["expected_credit_at"])
+            ).total_seconds()
+            if credit
+            else None
+        )
         delays.setdefault(f"{leg['sell_currency']}/{leg['currency']}", []).append(delay)
-    model = TimingModel(dataset_id=dataset_id, trained_through=maturity,
-                        delays_seconds=delays, training_count=len(training))
+    if method not in METHODS:
+        raise ValueError("Unsupported timing model method")
+    calibration_bins = ()
+    if method == CALIBRATED_METHOD:
+        calibration = [leg for leg in legs if leg["split"] == "calibration"]
+        raw = []
+        for row in calibration:
+            leg = leg_from_row(row)
+            as_of, target = timestamp(row["available_at"]), timestamp(row["expected_credit_at"])
+            support = [d for d in delays.get(f"{leg.sell_currency}/{leg.bucket.currency}", ())]
+            if not support:
+                continue
+            probability = sum(d is None or d > 0 for d in support) / len(support)
+            credit = credits.get(leg.fx_leg_id)
+            raw.append((probability, int(credit is None or timestamp(credit["available_at"]) > target)))
+        if raw:
+            calibration_bins = tuple(
+                (index / 10, (index + 1) / 10, sum(label for p, label in raw if min(int(p * 10), 9) == index) / len(group))
+                for index in range(10)
+                if (group := [label for p, label in raw if min(int(p * 10), 9) == index])
+            )
+    model = TimingModel(
+        method=method,
+        dataset_id=dataset_id,
+        trained_through=maturity,
+        delays_seconds=delays,
+        training_count=len(training),
+        calibration_bins=calibration_bins,
+    )
     # Freeze before evaluating on the untouched chronological test partition.
     test_legs = {leg["fx_leg_id"]: leg for leg in legs if leg["split"] == "test"}
     bucket_legs = {}
     for leg_id, row in test_legs.items():
-        bucket_legs.setdefault((row["scenario_id"], row["cash_pool_id"], row["currency"]), []).append(leg_id)
+        bucket_legs.setdefault(
+            (row["scenario_id"], row["cash_pool_id"], row["currency"]), []
+        ).append(leg_id)
     predictions = []
     seen = set()
     for snapshot in rows("snapshots"):
@@ -137,82 +191,148 @@ def train_timing(root: Path, dataset_id: str):
             leg = leg_from_row(row)
             as_of, target = timestamp(snapshot["as_of"]), timestamp(snapshot["horizon_at"])
             credit = credits.get(leg_id)
-            if (max(leg.booked_at, leg.available_at) > as_of or target <= as_of
-                    or (credit and timestamp(credit["available_at"]) <= as_of)):
+            if (
+                max(leg.booked_at, leg.available_at) > as_of
+                or target <= as_of
+                or (credit and timestamp(credit["available_at"]) <= as_of)
+            ):
                 continue
             support = model.support(leg, as_of)
-            probability = sum(t is None or t > target for t in support) / len(support)
+            probability = model.late_probability(leg, as_of, target)
             label = int(credit is None or timestamp(credit["available_at"]) > target)
-            predictions.append({"fx_leg_id": leg_id, "as_of": as_of.isoformat(),
-                                "target_at": target.isoformat(), "probability": probability,
-                                "label": label})
+            predictions.append(
+                {
+                    "fx_leg_id": leg_id,
+                    "as_of": as_of.isoformat(),
+                    "target_at": target.isoformat(),
+                    "probability": probability,
+                    "label": label,
+                }
+            )
     reliability = []
     for index in range(10):
-        group = [row for row in predictions if min(int(row["probability"]*10), 9) == index]
-        reliability.append({"lower": index/10, "upper": (index+1)/10, "count": len(group),
-                            "mean_probability": (sum(r["probability"] for r in group)/len(group)
-                                                 if group else None),
-                            "late_frequency": (sum(r["label"] for r in group)/len(group)
-                                               if group else None)})
-    metrics = {"split": "test", "reliability_bins": reliability, "target": "receipt_observable_after_target",
-               "count": len(predictions), "brier_score": (
-                   sum((row["probability"]-row["label"])**2 for row in predictions)/len(predictions)
-                   if predictions else None),
-               "unresolved_training_receipts": sum(delay is None for ds in delays.values() for delay in ds),
-               "classification": "synthetic_empirical_fallback", "predictions": predictions}
+        group = [row for row in predictions if min(int(row["probability"] * 10), 9) == index]
+        reliability.append(
+            {
+                "lower": index / 10,
+                "upper": (index + 1) / 10,
+                "count": len(group),
+                "mean_probability": (
+                    sum(r["probability"] for r in group) / len(group) if group else None
+                ),
+                "late_frequency": (sum(r["label"] for r in group) / len(group) if group else None),
+            }
+        )
+    metrics = {
+        "split": "test",
+        "reliability_bins": reliability,
+        "target": "receipt_observable_after_target",
+        "count": len(predictions),
+        "brier_score": (
+            sum((row["probability"] - row["label"]) ** 2 for row in predictions) / len(predictions)
+            if predictions
+            else None
+        ),
+        "unresolved_training_receipts": sum(
+            delay is None for ds in delays.values() for delay in ds
+        ),
+        "classification": "synthetic_calibrated_route_probability" if method == CALIBRATED_METHOD else "synthetic_empirical_fallback",
+        "predictions": predictions,
+    }
     model_id = publish_model(root, model, metrics)
-    return {"timing_model_id": model_id, "dataset_id": dataset_id,
-            "training_count": model.training_count, "metrics": metrics}
+    return {
+        "timing_model_id": model_id,
+        "dataset_id": dataset_id,
+        "training_count": model.training_count,
+        "metrics": metrics,
+    }
 
 
 def leg_from_row(row):
-    fields = {key: row[key] for key in (
-        "fx_leg_id", "buy_amount_minor", "sell_currency", "sell_amount_minor",
-        "funding_source_id", "booked_at", "available_at", "expected_credit_at",
-    )}
-    return FXLeg(**fields, bucket={"cash_pool_id": row["cash_pool_id"], "currency": row["currency"]})
+    fields = {
+        key: row[key]
+        for key in (
+            "fx_leg_id",
+            "buy_amount_minor",
+            "sell_currency",
+            "sell_amount_minor",
+            "funding_source_id",
+            "booked_at",
+            "available_at",
+            "expected_credit_at",
+        )
+    }
+    return FXLeg(
+        **fields, bucket={"cash_pool_id": row["cash_pool_id"], "currency": row["currency"]}
+    )
 
 
-def forecast_arrivals(model, legs, credited_ids, as_of, targets, seed=42, count=200,
-                      common_shock_weight=0.5):
+def forecast_arrivals(
+    model, legs, credited_ids, as_of, targets, seed=42, count=200, common_shock_weight=0.5
+):
     """Mixture of shared and independent quantiles preserves each route marginal.
 
-The common-shock weight is a declared stress assumption, not fitted correlation.
-Each leg gets exactly one arrival per scenario, shared across all deadlines.
-"""
+    The common-shock weight is a declared stress assumption, not fitted correlation.
+    Each leg gets exactly one arrival per scenario, shared across all deadlines.
+    """
     if not 1 <= count <= 10000 or not 0 <= common_shock_weight <= 1:
         raise ValueError("Use 1–10000 scenarios and a common-shock weight between zero and one")
     if as_of.tzinfo is None or as_of <= model.trained_through:
         raise ValueError("Timing inference must follow training-label maturity")
     if len({leg.fx_leg_id for leg in legs}) != len(legs):
         raise ValueError("Duplicate FX forecast would double-count a receipt")
-    pending = sorted((leg for leg in legs if leg.fx_leg_id not in credited_ids),
-                     key=lambda leg: leg.fx_leg_id)
+    pending = sorted(
+        (leg for leg in legs if leg.fx_leg_id not in credited_ids), key=lambda leg: leg.fx_leg_id
+    )
     supports = {leg.fx_leg_id: model.support(leg, as_of) for leg in pending}
     rng = random.Random(seed)
     draws = []
     for _ in range(count):
         shared, common = rng.random(), rng.random() < common_shock_weight
-        draws.append({leg_id: support[min(int((shared if common else rng.random())*len(support)),
-                                           len(support)-1)] for leg_id, support in supports.items()})
+        draws.append(
+            {
+                leg_id: support[
+                    min(int((shared if common else rng.random()) * len(support)), len(support) - 1)
+                ]
+                for leg_id, support in supports.items()
+            }
+        )
     predictions = []
     for leg in pending:
         support = supports[leg.fx_leg_id]
         for target in sorted(set(targets.get(leg.bucket, ()))):
-            p = sum(t is None or t > target for t in support)/len(support)
-            observed = sum(draw[leg.fx_leg_id] is None or draw[leg.fx_leg_id] > target
-                           for draw in draws)/count
-            predictions.append({"fx_leg_id": leg.fx_leg_id, "as_of": as_of.isoformat(),
-                                "credit_target_at": target.isoformat(), "p_credit_after_target": p,
-                                "sampled_late_frequency": observed,
-                                "absolute_sampling_error": abs(observed-p),
-                                "support_count": len(support)})
+            p = model.late_probability(leg, as_of, target)
+            observed = (
+                sum(draw[leg.fx_leg_id] is None or draw[leg.fx_leg_id] > target for draw in draws)
+                / count
+            )
+            predictions.append(
+                {
+                    "fx_leg_id": leg.fx_leg_id,
+                    "as_of": as_of.isoformat(),
+                    "credit_target_at": target.isoformat(),
+                    "p_credit_after_target": p,
+                    "sampled_late_frequency": observed,
+                    "absolute_sampling_error": abs(observed - p),
+                    "support_count": len(support),
+                }
+            )
     # Decimal residual makes weights sum to exactly one for arbitrary counts.
-    unit = (Decimal(1)/count).quantize(Decimal("0.000000000000000001"))
-    weights = (unit,)*(count-1) + (Decimal(1)-unit*(count-1),)
-    return draws, weights, {"method": METHOD, "seed": seed, "scenario_count": count,
-                            "common_shock_weight": common_shock_weight,
-                            "correlation_classification": "assumed_quantile_mixture",
-                            "predictions": predictions,
-                            "arrivals": [{key: value.isoformat() if value else None
-                                          for key, value in draw.items()} for draw in draws]}
+    unit = (Decimal(1) / count).quantize(Decimal("0.000000000000000001"))
+    weights = (unit,) * (count - 1) + (Decimal(1) - unit * (count - 1),)
+    return (
+        draws,
+        weights,
+        {
+            "method": model.method,
+            "seed": seed,
+            "scenario_count": count,
+            "common_shock_weight": common_shock_weight,
+            "correlation_classification": "assumed_quantile_mixture",
+            "predictions": predictions,
+            "arrivals": [
+                {key: value.isoformat() if value else None for key, value in draw.items()}
+                for draw in draws
+            ],
+        },
+    )

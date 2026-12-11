@@ -47,10 +47,15 @@ class RunStore:
         temporary = Path(tempfile.mkdtemp(prefix=".staging-", dir=target.parent))
         try:
             for name, value in artifacts.items():
-                (temporary/name).write_bytes(canonical_bytes(value))
-            manifest = {"schema_version": "1.0", "run_id": run_id, "status": "SUCCEEDED",
-                        "files": checksums, **metadata}
-            (temporary/"manifest.json").write_bytes(canonical_bytes(manifest))
+                (temporary / name).write_bytes(canonical_bytes(value))
+            manifest = {
+                "schema_version": "1.0",
+                "run_id": run_id,
+                "status": "SUCCEEDED",
+                "files": checksums,
+                **metadata,
+            }
+            (temporary / "manifest.json").write_bytes(canonical_bytes(manifest))
             try:
                 os.rename(temporary, target)
             except OSError:
@@ -63,7 +68,7 @@ class RunStore:
         return run_id
 
     def manifest(self, run_id: str) -> dict:
-        path = self._directory(run_id)/"manifest.json"
+        path = self._directory(run_id) / "manifest.json"
         if not path.is_file():
             raise FileNotFoundError(run_id)
         try:
@@ -72,8 +77,11 @@ class RunStore:
             raise ArtifactError("Unreadable run manifest") from exc
         if manifest.get("run_id") != run_id or manifest.get("status") != "SUCCEEDED":
             raise ArtifactError("Invalid or incomplete run manifest")
-        metadata = {key: value for key, value in manifest.items()
-                    if key not in {"schema_version", "run_id", "status", "files"}}
+        metadata = {
+            key: value
+            for key, value in manifest.items()
+            if key not in {"schema_version", "run_id", "status", "files"}
+        }
         expected_id = f"run-{digest({'files': manifest.get('files'), 'metadata': metadata})[:20]}"
         if expected_id != run_id:
             raise ArtifactError("Manifest identity does not match its contents")
@@ -83,7 +91,7 @@ class RunStore:
         manifest = self.manifest(run_id)
         if name not in manifest["files"] or re.fullmatch(r"[a-z_]+\.json", name) is None:
             raise ArtifactError("Unknown artifact")
-        path = self._directory(run_id)/name
+        path = self._directory(run_id) / name
         if not path.is_file():
             raise ArtifactError(f"Missing artifact: {name}")
         raw = path.read_bytes()
@@ -98,8 +106,7 @@ class RunStore:
         return manifest
 
     def list_runs(self, *, errors: list | None = None) -> list[dict]:
-        runs = []
-        paths = (self.root/"runs").glob("run-*/manifest.json")
+        paths = (self.root / "runs").glob("run-*/manifest.json")
         ordered = []
         for path in paths:
             try:
@@ -108,5 +115,7 @@ class RunStore:
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 if errors is None:
                     raise
-                errors.append({'artifact': path.parent.name, 'message': str(exc)})
-        return [manifest for _, _, manifest in sorted(ordered, key=lambda item: (-item[0], item[1]))]
+                errors.append({"artifact": path.parent.name, "message": str(exc)})
+        return [
+            manifest for _, _, manifest in sorted(ordered, key=lambda item: (-item[0], item[1]))
+        ]

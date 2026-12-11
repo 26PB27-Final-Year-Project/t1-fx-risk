@@ -81,3 +81,26 @@ The checked local example is `run-59a56ca169f245f1c869`, with 165 synthetic trad
 No genuine bank records have been supplied or validated. This implementation
 completes the evaluation tooling, not empirical validation of a real settlement
 population.
+
+## Validation status and readiness gate
+
+Synthetic data is used only for internal verification: pipeline mechanics,
+point-in-time feature joins, feature engineering, and model behaviour under
+declared stress scenarios. Describe resulting outputs as **synthetic benchmarks**
+or **simulation stress tests**. They are not empirical validation.
+
+External, out-of-sample real-market performance is **deferred and unverified**
+until an authorised custodian extract is evaluated with a written provenance
+record. Before accepting an `operator_declared_observed` file, retain a note that
+states who supplied it, how identifiers were pseudonymised, the extraction date,
+and the frozen model ID and content hash created before that extract.
+
+The future extract must contain the existing top-level source description,
+namespace, origin, `reference_policy_id: "fixed-0"`, and the two boolean
+confirmations. Each pseudonymous trade must provide the existing `Trade` fields,
+decision-time observations, and one actual outcome. Amounts must be integer minor
+units; timestamps must include UTC offsets; decision times must precede contractual
+deadlines; cash, instruction, SSI and remaining-obligation values must be those
+known at the observation time. Prefunded trades and post-funding outcomes do not
+qualify as fixed-0 labels. These requirements let the existing evaluator run
+immediately without retraining, recalibration, or threshold selection.

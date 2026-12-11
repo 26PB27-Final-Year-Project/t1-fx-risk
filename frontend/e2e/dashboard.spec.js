@@ -302,10 +302,12 @@ test('guided experiment creates data, trains real models, recovers on refresh an
   await page.reload();
   await expect(job).toContainText('SUCCEEDED');
   await expect(page.getByRole('combobox',{name:'Saved dataset',exact:true})).toContainText('200 trades');
-  await page.getByLabel('Number of trades',{exact:true}).fill('');
+  const prepareButton=page.getByRole('button',{name:'Prepare complete experiment',exact:true});
+  await expect(prepareButton).toBeEnabled();
   const preparation=page.waitForResponse(r=>r.url().endsWith('/workflow/jobs')&&r.request().method()==='POST');
-  await page.getByRole('button',{name:'Prepare complete experiment',exact:true}).click();
-  const accepted=await (await preparation).json();
+  await prepareButton.click();
+  const response=await preparation, accepted=await response.json();
+  expect(response.request().postDataJSON().dataset_id).toBeTruthy();
   await expect(job).toContainText(accepted.job_id);
   await expect(job).toContainText('SUCCEEDED',{timeout:120000});
   await expect(page.getByRole('link',{name:'Download experiment JSON'})).toBeVisible();

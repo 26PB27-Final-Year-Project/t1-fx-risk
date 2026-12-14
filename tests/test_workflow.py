@@ -622,3 +622,28 @@ def test_study_job_recovery_real_training_and_exports(prepared, monkeypatch):
         in client.get(f"/api/v1/studies/{study_id}/export?format=csv").text
     )
     assert {"study_id": study_id} in client.get("/api/v1/studies").json()["studies"]
+
+
+def test_study_submission_returns_422_on_validation_error(prepared):
+    root, out = prepared
+    client = TestClient(create_app(root))
+    missing = client.post(
+        "/api/v1/studies/jobs",
+        json={"kind": "study", "dataset_ids": ["dataset-" + "0" * 20]},
+        headers={"Idempotency-Key": "missing-study-dataset"},
+    )
+    assert missing.status_code == 422
+    too_many = client.post(
+        "/api/v1/studies/jobs",
+        json={
+            "kind": "study",
+            "dataset_ids": [out["dataset_id"]],
+            "budgets": [0, 1000, 2000, 3000, 4000, 5000],
+            "forecast_seeds": [1, 2, 3, 4, 5],
+            "common_shock_weights": [0.1, 0.5, 0.9],
+            "timing_bias_minutes": [-60, 0, 60],
+        },
+        headers={"Idempotency-Key": "oversized-study"},
+    )
+    assert too_many.status_code == 422
+    assert "limit is 240" in too_many.json()["message"]

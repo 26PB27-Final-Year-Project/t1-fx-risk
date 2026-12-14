@@ -75,9 +75,14 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
         description="Synthetic research engine. Rule scores are not probabilities.",
     )
 
-    app.add_middleware(
-        TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"]
-    )
+    allowed_hosts = [
+        host.strip()
+        for host in os.environ.get(
+            "T1FX_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],testserver"
+        ).split(",")
+        if host.strip()
+    ] or ["localhost", "127.0.0.1", "[::1]", "testserver"]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
@@ -404,10 +409,15 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
             event for event in observed if event.event_time <= as_of and event.available_at <= as_of
         ]
         outcome = next(
-            outcome
-            for outcome in store.read(run_id, "outcomes.json")
-            if outcome["trade_id"] == trade_id
+            (
+                outcome
+                for outcome in store.read(run_id, "outcomes.json")
+                if outcome["trade_id"] == trade_id
+            ),
+            None,
         )
+        if outcome is None:
+            raise HTTPException(404, "Trade outcome not found.")
         reference_events = store.read(run_id, "reference_events.json")
         credited = {
             event["fx_leg_id"]
@@ -827,7 +837,12 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
         idempotency_key: str = Header(min_length=1, max_length=128),
     ):
         require_local_origin(request)
-        validate_study(store.root, body)
+        try:
+            validate_study(store.root, body)
+        except FileNotFoundError as exc:
+            raise HTTPException(422, f"Dataset not found: {exc}") from exc
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(422, str(exc)) from exc
         return jobs.submit(None, body, idempotency_key)
 
     @app.get("/api/v1/studies")
@@ -866,14 +881,22 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
     @app.post("/api/v1/workflow/diagnostics")
     def workflow_diagnostics(request: Request):
         require_local_origin(request)
-        from datetime import date, timedelta
+        from datetime import UTC, timedelta
 
         from t1fx.fx_rates import fetch_rates
 
         results = {}
         for name, action in [
             ("clock", online_time),
-            ("fx", lambda: fetch_rates({"EUR", "USD"}, date.today() - timedelta(days=1), "USD")),
+            (
+                "fx",
+                lambda: fetch_rates(
+                    {"EUR", "USD"},
+                    datetime.fromisoformat(online_time()["utc_now"]).astimezone(UTC).date()
+                    - timedelta(days=1),
+                    "USD",
+                ),
+            ),
         ]:
             try:
                 action()

@@ -291,3 +291,32 @@ def test_probability_sorted_page_returns_its_forecast_without_extra_inference(de
         row["trade_id"] for row in data["items"]
     }
     assert model.predict.call_count == 1
+
+
+def test_allowed_hosts_env_and_diagnostics_online_clock(tmp_path, monkeypatch):
+    from datetime import date
+
+    seen = {}
+
+    def fake_rates(currencies, as_of, base_currency="USD"):
+        seen["as_of"] = as_of
+        return {
+            "source": "Frankfurter v2 blended reference rates",
+            "requested_date": as_of.isoformat(),
+            "base_currency": base_currency,
+            "observations": [],
+        }
+
+    monkeypatch.setenv("T1FX_ALLOWED_HOSTS", "demo.hf.space,localhost")
+    monkeypatch.setattr(
+        "t1fx.api.online_time",
+        lambda: {"utc_now": "2026-11-10T12:00:00+00:00", "source": "test://clock"},
+    )
+    monkeypatch.setattr("t1fx.fx_rates.fetch_rates", fake_rates)
+    client = TestClient(create_app(tmp_path), base_url="https://demo.hf.space")
+    response = client.post("/api/v1/workflow/diagnostics", json={})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"clock": {"available": True}, "fx": {"available": True}}
+    assert seen["as_of"] == date(2026, 11, 9)
+    blocked = TestClient(create_app(tmp_path), base_url="https://evil.example").get("/health/live")
+    assert blocked.status_code == 400

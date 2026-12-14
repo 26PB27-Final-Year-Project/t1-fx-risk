@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -153,9 +154,21 @@ def main(argv=None):
     worker = sub.add_parser("worker", help="Process durable funding jobs; run alongside the API")
     worker.add_argument("--once", action="store_true", help="Process at most one job then exit")
     start = sub.add_parser("start", help="Supervise the dashboard API and worker together")
-    start.add_argument("--port", type=int, default=8000)
+    start.add_argument("--host", default=os.environ.get("T1FX_HOST", "127.0.0.1"))
+    start.add_argument("--port", type=int, default=int(os.environ.get("T1FX_PORT", "8000")))
+    start.add_argument(
+        "--proxy-headers",
+        action="store_true",
+        default=os.environ.get("T1FX_PROXY_HEADERS") == "1",
+    )
     serve = sub.add_parser("serve", help="Serve the local dashboard, API, and OpenAPI docs")
-    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--host", default=os.environ.get("T1FX_HOST", "127.0.0.1"))
+    serve.add_argument("--port", type=int, default=int(os.environ.get("T1FX_PORT", "8000")))
+    serve.add_argument(
+        "--proxy-headers",
+        action="store_true",
+        default=os.environ.get("T1FX_PROXY_HEADERS") == "1",
+    )
     args = parser.parse_args(argv)
     store = RunStore(args.artifacts)
     if args.command in ("write-external-example", "evaluate-external"):
@@ -373,7 +386,12 @@ def main(argv=None):
         from t1fx.launcher import supervise
 
         try:
-            supervise(args.artifacts, args.port)
+            supervise(
+                args.artifacts,
+                args.port,
+                host=args.host,
+                proxy_headers=args.proxy_headers,
+            )
         except RuntimeError as exc:
             parser.error(str(exc))
     elif args.command == "serve":
@@ -381,7 +399,13 @@ def main(argv=None):
 
         from t1fx.api import create_app
 
-        uvicorn.run(create_app(args.artifacts), host="127.0.0.1", port=args.port)
+        uvicorn.run(
+            create_app(args.artifacts),
+            host=args.host,
+            port=args.port,
+            proxy_headers=args.proxy_headers,
+            forwarded_allow_ips="*" if args.proxy_headers else "127.0.0.1",
+        )
 
 
 if __name__ == "__main__":

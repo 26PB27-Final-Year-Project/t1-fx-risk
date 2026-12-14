@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 
 from t1fx.jobs import JobStore, work_once
+from t1fx.storage import digest
 from t1fx.studies import StudyRequest
 from t1fx.workflow import WorkflowRequest
-from t1fx.storage import digest
 
 
 def main():

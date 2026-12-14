@@ -313,7 +313,8 @@ def _scenario_compatibility(root, request, scenarios, replay):
             )
             if scenario is None:
                 raise ValueError("Choose a held-out test scenario from this dataset")
-            if scenario.decision_at > datetime.now(UTC):
+            now = datetime.fromisoformat(online_time()["utc_now"]).astimezone(UTC)
+            if scenario.decision_at > now:
                 raise ValueError("Evaluation time cannot be in the future")
             if {t.bucket.currency for t in scenario.trades} != {request.currency}:
                 raise ValueError("Evaluation settlement currency must match the USD budget")

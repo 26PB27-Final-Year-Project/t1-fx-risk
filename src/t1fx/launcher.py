@@ -30,7 +30,7 @@ def check_setup():
         )
 
 
-def supervise(root: Path, port=8000):
+def supervise(root: Path, port=8000, *, host: str = "127.0.0.1", proxy_headers: bool = False):
     check_setup()
     root = root.resolve()
     from t1fx.jobs import JobStore
@@ -45,7 +45,7 @@ def supervise(root: Path, port=8000):
         raise RuntimeError("Use a port from 1 to 65535.")
     with socket.socket() as probe:
         try:
-            probe.bind(("127.0.0.1", port))
+            probe.bind((host, port))
         except OSError as exc:
             raise RuntimeError(
                 f"Port {port} is unavailable. Stop the existing server or use start --port 8001."
@@ -58,15 +58,20 @@ def supervise(root: Path, port=8000):
         stopping = True
 
     previous = {s: signal.signal(s, stop) for s in (signal.SIGINT, signal.SIGTERM)}
+    serve_cmd = ["serve", "--port", str(port)]
+    if host != "127.0.0.1":
+        serve_cmd.extend(["--host", host])
+    if proxy_headers:
+        serve_cmd.append("--proxy-headers")
     try:
-        for command in (["worker"], ["serve", "--port", str(port)]):
+        for command in (["worker"], serve_cmd):
             children.append(
                 subprocess.Popen(
                     [sys.executable, "-m", "t1fx.cli", "--artifacts", str(root), *command]
                 )
             )
         print(
-            f"Opening local workspace: http://127.0.0.1:{port}/\nArtifacts: {root}\nPress Ctrl+C to stop API and worker.",
+            f"Opening local workspace: http://{host}:{port}/\nArtifacts: {root}\nPress Ctrl+C to stop API and worker.",
             flush=True,
         )
         while not stopping:

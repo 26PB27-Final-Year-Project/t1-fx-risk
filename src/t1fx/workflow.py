@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from t1fx.datasets import dataset_catalog_manifest, dataset_manifest, validate_dataset
+from t1fx.datasets import dataset_catalog_manifest, validate_dataset
 from t1fx.domain import Scenario
 from t1fx.generation import GenerationConfig, load_config
 from t1fx.online_clock import online_time

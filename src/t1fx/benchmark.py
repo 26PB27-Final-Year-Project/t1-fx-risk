@@ -1,8 +1,8 @@
 """Measured local performance; optional training can require historical FX data."""
 
+import ctypes
 import importlib.metadata
 import platform
-import ctypes
 from statistics import median
 from time import perf_counter
 

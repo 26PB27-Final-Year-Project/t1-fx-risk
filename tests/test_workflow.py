@@ -446,7 +446,8 @@ def test_generation_submission_and_worker_use_online_clock_with_wrong_host_clock
 
     import t1fx.workflow as workflow
 
-    clock = lambda: {"utc_now": "2026-09-15T12:00:00+00:00", "source": "test://clock"}
+    def clock():
+        return {"utc_now": "2026-09-15T12:00:00+00:00", "source": "test://clock"}
 
     class WrongHostClock(datetime):
         @classmethod

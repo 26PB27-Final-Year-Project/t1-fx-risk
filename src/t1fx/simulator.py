@@ -276,7 +276,7 @@ def simulate(
                 state.reasons = blockers(trades[payload], state)
                 emit(EventType.DEADLINE_FAILED, payload, at)
         elif kind == "end" and end == scenario.ends_at:
-            for bucket, amount in outstanding.items():
+            for bucket, _amount in outstanding.items():
                 repay(bucket, at)
 
     ledger.assert_conserved()

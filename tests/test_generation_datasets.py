@@ -84,11 +84,12 @@ def test_random_mechanisms_do_not_shift_unrelated_draws(config):
     )
     assert first.scenario.trades == changed.scenario.trades
     assert first.scenario.fx_legs == changed.scenario.fx_legs
-    unrelated = lambda day: [
-        e
-        for e in day.scenario.events
-        if e.event_type not in (EventType.SSI_VALID, EventType.SSI_MISMATCH)
-    ]
+    def unrelated(day):
+        return [
+            event
+            for event in day.scenario.events
+            if event.event_type not in (EventType.SSI_VALID, EventType.SSI_MISMATCH)
+        ]
     assert unrelated(first) == unrelated(changed)
     assert all(row["ssi_mismatch"] for row in changed.injections)
 

@@ -206,10 +206,10 @@ def test_fx_source_debits_are_conserved_and_do_not_change_target_cash():
     result = simulate(scenario)
     result.fx_source_ledger.assert_conserved()
     assert sum(-p.amount_minor for p in result.fx_source_ledger.postings.values()) == sum(
-        l.sell_amount_minor for l in scenario.fx_legs
+        leg.sell_amount_minor for leg in scenario.fx_legs
     )
     assert all(
-        p.source_ref in {l.fx_leg_id for l in scenario.fx_legs}
+        p.source_ref in {leg.fx_leg_id for leg in scenario.fx_legs}
         for p in result.fx_source_ledger.postings.values()
     )
     assert not any(p.kind == "FX_SOURCE_DEBIT" for p in result.ledger.postings.values())

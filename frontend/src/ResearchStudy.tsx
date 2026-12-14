@@ -55,7 +55,7 @@ export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Da
                 type="checkbox"
                 checked={checked}
                 disabled={locked || (!checked && draft.datasets.length >= 5)}
-                onChange={e => toggleDataset(d.dataset_id, e.target.checked)}
+                onClick={e => toggleDataset(d.dataset_id, e.currentTarget.checked)}
               />
               {d.name} · {d.dataset_id.slice(-6)}
             </Label>

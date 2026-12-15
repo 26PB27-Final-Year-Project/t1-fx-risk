@@ -11,6 +11,7 @@ from t1fx.domain import (
     CURRENCY_EXPONENT,
     Bucket,
     Contract,
+    CostProfile,
     Currency,
     FXLeg,
     Minor,
@@ -272,6 +273,42 @@ def optimize(problem: FundingProblem, *, policy_id: str = "scenario-lp-v1") -> F
         )
 
 
+def _pool_coefficients(
+    rows: list[Snapshot],
+    latest: datetime,
+    as_of: datetime,
+    costs: CostProfile | None,
+    horizon_end: datetime | None,
+    bridge_repayment_policy: str,
+) -> tuple[Decimal, Decimal]:
+    if costs is None or horizon_end is None:
+        return Decimal("0.001"), Decimal("0.01")
+    bridge_end = horizon_end if bridge_repayment_policy == "horizon-v1" else latest
+    min_bridge_days = Decimal("0.01") if bridge_repayment_policy == "horizon-v1" else Decimal("0.25")
+    bridge_days = max(
+        min_bridge_days,
+        Decimal(str((bridge_end - as_of).total_seconds())) / Decimal(86400),
+    )
+    holding = max(
+        Decimal("0.000001"),
+        costs.annual_bridge_rate * bridge_days / Decimal(costs.day_count),
+    )
+    total_rem = sum(s.remaining_obligation_minor for s in rows)
+    weighted_days = sum(
+        (
+            Decimal(s.remaining_obligation_minor)
+            * max(
+                Decimal("0.25"),
+                Decimal(str((horizon_end - s.horizon_at).total_seconds())) / Decimal(86400),
+            )
+            for s in rows
+        ),
+        Decimal(0),
+    ) / Decimal(total_rem)
+    shortfall = max(Decimal("0.000001"), costs.daily_late_rate * weighted_days)
+    return holding, shortfall
+
+
 def deterministic_requirements(
     snapshots: tuple[Snapshot, ...],
     visible_fx: tuple[FXLeg, ...],
@@ -280,10 +317,16 @@ def deterministic_requirements(
     budget_minor: int,
     base_rates: dict[Currency, Decimal],
     base_currency: Currency = "USD",
+    *,
+    costs: CostProfile | None = None,
+    horizon_end: datetime | None = None,
+    bridge_repayment_policy: str = "horizon-v1",
 ) -> FundingProblem:
     """Use observed obligations/FX forecasts, never the simulation's future event queue."""
     if as_of.tzinfo is None or any(s.as_of != as_of for s in snapshots):
         raise ValueError("All inputs must share the same aware decision time")
+    if horizon_end is not None and (horizon_end.tzinfo is None or horizon_end <= as_of):
+        raise ValueError("Horizon end must be timezone-aware and follow decision time")
     if len({leg.fx_leg_id for leg in visible_fx}) != len(visible_fx):
         raise ValueError("Duplicate FX forecast would double-count a receipt")
     if any(leg.available_at > as_of or leg.booked_at > as_of for leg in visible_fx):
@@ -309,14 +352,17 @@ def deterministic_requirements(
         for _, _, _, movement in sorted(movements):
             running += movement
             peak = max(peak, running)
+        holding_coeff, shortfall_coeff = _pool_coefficients(
+            rows, latest, as_of, costs, horizon_end, bridge_repayment_policy
+        )
         requirements.append(
             Requirement(
                 bucket=bucket,
                 scenario_amounts_minor=(peak,),
                 cap_minor=peak,
                 base_per_currency=base_rates[bucket.currency],
-                holding_coefficient=Decimal("0.001"),
-                shortfall_coefficient=Decimal("0.01"),
+                holding_coefficient=holding_coeff,
+                shortfall_coefficient=shortfall_coeff,
                 driver_trade_ids=tuple(s.trade_id for s in rows),
             )
         )
@@ -335,6 +381,10 @@ def scenario_requirements(
     arrivals,
     probabilities,
     base_currency="USD",
+    *,
+    costs: CostProfile | None = None,
+    horizon_end: datetime | None = None,
+    bridge_repayment_policy: str = "horizon-v1",
 ) -> FundingProblem:
     """Compute each path's peak deficit, allocating each shared FX receipt once."""
     # Validate the same observation boundary as the deterministic builder.
@@ -346,6 +396,9 @@ def scenario_requirements(
         budget_minor,
         base_rates,
         base_currency,
+        costs=costs,
+        horizon_end=horizon_end,
+        bridge_repayment_policy=bridge_repayment_policy,
     )
     if not arrivals or len(arrivals) != len(probabilities):
         raise ValueError("One weight is required for each arrival scenario")

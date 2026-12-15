@@ -366,12 +366,15 @@ def simulate(
                     if remaining_qty[tid] == 0 and remaining_cash[tid] == 0:
                         state.settled_at = at
                         emit(EventType.SETTLED, tid, at)
-                    else:
-                        continue
-                if scenario.bridge_repayment_policy == "on-settlement-v1":
-                    repay(trade.bucket, at)
-                elif scenario.bridge_repayment_policy == "above-buffer-v1":
-                    repay(trade.bucket, at, buffer=scenario.bridge_repayment_buffer_minor)
+            if scenario.bridge_repayment_policy == "on-settlement-v1":
+                pending_buy_minor = sum(
+                    remaining_cash[t.trade_id]
+                    for t in by_bucket[payload]
+                    if t.side == "BUY" and states[t.trade_id].settled_at is None
+                )
+                repay(payload, at, buffer=pending_buy_minor)
+            elif scenario.bridge_repayment_policy == "above-buffer-v1":
+                repay(payload, at, buffer=scenario.bridge_repayment_buffer_minor)
         elif kind == "deadline":
             state = states[payload]
             state.failed = state.settled_at is None

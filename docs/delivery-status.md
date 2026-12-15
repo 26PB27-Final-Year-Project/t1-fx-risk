@@ -77,9 +77,9 @@ were preserved. New live study artifacts are in `artifacts/release-study/`.
 | Broader research populations | Timing/cost, near-deadline, liquidity and operational campaigns are complete. More populations, market periods and independent empirical validation remain. |
 | Performance at all supported limits | UI-limit 20,000-trade and CLI-limit 100,000-trade training are measured. Cold full validation still costs substantially more than cached access; dashboard input remains capped at 20,000 trades. |
 | Real settlement validation | Import/evaluation tooling is implemented. Authentic anonymized deadlines, observations and reference-policy outcomes have not been supplied; synthetic examples cannot establish empirical validity. |
-| More advanced timing model | Separately calibrated predictive timing and fitted dependence remain extensions. |
-| Treasury/accounting expansion | Source booking debits and target receipt credits now have separate conserved cash ledgers. Rolling balances, counterparty receivable accounting and richer repayment policies remain. |
-| Securities delivery | Inventory shortages, partial settlement and contractual netting remain outside the model. |
+| More advanced timing model | `calibrated-route-timing-v1` and `fitted-timing-dependence-v1` are implemented with out-of-sample calibration and shared route-shock dependence. Empirical fit against external non-synthetic settlement logs remains open. |
+| Treasury/accounting expansion | Conserved source/target cash ledgers, rolling multi-day balances (`rolling_treasury`), `on-settlement-v1`/`above-buffer-v1` repayment policies and cost-aligned LP coefficients are implemented. Counterparty receivable accounting remains outside the model. |
+| Securities delivery | Opt-in `inventory-v1` security balances, shortages, partial settlement (`partial_fill_allowed`) and pool-level netting (`netting_enabled`) are implemented with conserved security ledgers (`assumed-available` remains the default comparison mode). |
 | Public deployment | Authentication, user isolation, quotas, TLS deployment and operational monitoring are not implemented or deployed. |
 | Cross-platform release acceptance | Remote OS CI and local Firefox launch need confirmation; this work ran on macOS. |
 

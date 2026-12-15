@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from t1fx.domain import Bucket, EventType, OpeningCash, Posting, Scenario
+from t1fx.domain import Bucket, Event, EventType, OpeningCash, Posting, Scenario
 from t1fx.fixtures import instant, three_trade_scenario
 from t1fx.ledger import Ledger
 from t1fx.simulator import simulate
@@ -286,3 +286,71 @@ def test_rolling_treasury_two_windows_conserves_cash_unpaid_draw_cost_and_capaci
     assert days[1].closing_minor[bucket.key] == 0
     days[0].result.ledger.assert_conserved()
     days[1].result.ledger.assert_conserved()
+
+
+def test_on_settlement_repayment_preserves_bridge_cash_across_multi_trade_bucket():
+    base = three_trade_scenario()
+    bucket = base.trades[0].bucket
+    trade_a = base.trades[0].model_copy(
+        update={
+            "trade_id": "T-FIRST",
+            "bucket": bucket,
+            "settlement_amount_minor": 1_000_000,
+        }
+    )
+    trade_b = base.trades[0].model_copy(
+        update={
+            "trade_id": "T-SECOND",
+            "bucket": bucket,
+            "settlement_amount_minor": 1_000_000,
+        }
+    )
+    events = []
+    for tid in ("T-FIRST", "T-SECOND"):
+        for seq, (kind, ts) in enumerate(
+            [
+                (EventType.ALLOCATED, "2026-10-13T14:10:00Z"),
+                (EventType.SSI_VALID, "2026-10-13T14:30:00Z"),
+                (EventType.CONFIRMED, "2026-10-13T15:00:00Z"),
+                (EventType.AFFIRMED, "2026-10-13T16:00:00Z"),
+            ]
+        ):
+            events.append(
+                Event(
+                    event_id=f"{tid}:{kind}",
+                    trade_id=tid,
+                    event_type=kind,
+                    event_time=instant(ts),
+                    available_at=instant(ts),
+                    sequence=seq,
+                )
+            )
+    fx = base.fx_legs[0].model_copy(
+        update={
+            "bucket": bucket,
+            "buy_amount_minor": 1_000_000,
+            "expected_credit_at": instant("2026-10-15T14:00:00Z"),
+        }
+    )
+    events.append(
+        Event(
+            event_id="credit:FX-MULTI",
+            event_type=EventType.FX_CREDITED,
+            event_time=fx.expected_credit_at,
+            available_at=fx.expected_credit_at,
+            fx_leg_id=fx.fx_leg_id,
+        )
+    )
+    scenario = base.model_copy(
+        update={
+            "trades": (trade_a, trade_b),
+            "events": tuple(events),
+            "fx_legs": (fx,),
+            "opening_cash": (OpeningCash(bucket=bucket, amount_minor=1_000_000),),
+            "bridge_repayment_policy": "on-settlement-v1",
+        }
+    )
+    result = simulate(scenario, funding={bucket: 1_000_000})
+    assert all(outcome.missed_contractual_deadline is False for outcome in result.outcomes)
+    assert result.bridge_outstanding_minor[bucket] == 0
+    result.ledger.assert_conserved()

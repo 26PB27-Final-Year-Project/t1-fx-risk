@@ -108,6 +108,9 @@ class GenerationConfig(Contract):
     partial_fill_allowed: bool = False
     netting_enabled: bool = False
     security_sell_rate: float = Field(default=0.0, ge=0, le=1)
+    bridge_repayment_policy: Literal[
+        "horizon-v1", "on-settlement-v1", "above-buffer-v1"
+    ] = "horizon-v1"
     costs: CostProfile = CostProfile()
 
     @model_validator(mode="after")
@@ -458,6 +461,7 @@ def generate_day(
             for currency, total in sorted(source_totals.items())
         ),
         costs=config.costs,
+        bridge_repayment_policy=config.bridge_repayment_policy,
         settlement_windows=tuple(windows),
         securities_mode=config.securities_mode,
         opening_securities=tuple(

@@ -79,6 +79,9 @@ def run_comparison(
         budget_minor,
         base_rates,
         base_currency,
+        costs=scenario.costs,
+        horizon_end=scenario.ends_at,
+        bridge_repayment_policy=scenario.bridge_repayment_policy,
     )
     deterministic = problem
     timing_forecasts = None
@@ -124,6 +127,9 @@ def run_comparison(
             draws,
             weights,
             base_currency=base_currency,
+            costs=scenario.costs,
+            horizon_end=scenario.ends_at,
+            bridge_repayment_policy=scenario.bridge_repayment_policy,
         )
     plans = [
         fixed_percentage(problem, fraction) for fraction in (Decimal(0), Decimal("0.5"), Decimal(1))

@@ -1,4 +1,6 @@
+from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +14,9 @@ from t1fx.funding import (
     deterministic_requirements,
     fixed_percentage,
     optimize,
+    scenario_requirements,
 )
+from t1fx.generation import load_config
 from t1fx.simulator import simulate
 from t1fx.snapshots import build_snapshots
 
@@ -209,3 +213,85 @@ def test_optimizer_rejects_oversized_problem_before_allocating():
     )
     with pytest.raises(ValueError, match="250,000"):
         optimize(problem)
+
+
+def test_cost_aligned_coefficients_reflect_repayment_policy_and_deadlines():
+    scenario = three_trade_scenario()
+    snaps = build_snapshots(simulate(scenario, until=scenario.decision_at), scenario.decision_at)
+    base_kwargs = dict(
+        snapshots=snaps,
+        visible_fx=tuple(
+            leg for leg in scenario.fx_legs if leg.available_at <= scenario.decision_at
+        ),
+        credited_leg_ids=frozenset(),
+        as_of=scenario.decision_at,
+        budget_minor=50_000,
+        base_rates={"USD": Decimal(1)},
+        costs=scenario.costs,
+        horizon_end=scenario.ends_at,
+    )
+    horizon_det = deterministic_requirements(**base_kwargs, bridge_repayment_policy="horizon-v1")
+    repay_det = deterministic_requirements(
+        **base_kwargs, bridge_repayment_policy="on-settlement-v1"
+    )
+    assert horizon_det.requirements[0].holding_coefficient > repay_det.requirements[0].holding_coefficient
+
+    # Earlier-deadline shortfall has higher late-cost exposure and wins tight budget allocation.
+    horizon_end = scenario.decision_at + timedelta(days=5)
+    early_snap = snaps[0].model_copy(
+        update={
+            "trade_id": "EARLY-TRADE",
+            "bucket": Bucket(cash_pool_id="POOL-EARLY", currency="USD"),
+            "remaining_obligation_minor": 10_000,
+            "pool_usable_minor": 0,
+            "horizon_at": scenario.decision_at + timedelta(hours=4),
+        }
+    )
+    late_snap = snaps[0].model_copy(
+        update={
+            "trade_id": "LATE-TRADE",
+            "bucket": Bucket(cash_pool_id="POOL-LATE", currency="USD"),
+            "remaining_obligation_minor": 10_000,
+            "pool_usable_minor": 0,
+            "horizon_at": scenario.decision_at + timedelta(days=3),
+        }
+    )
+    aligned = scenario_requirements(
+        (late_snap, early_snap),
+        (),
+        frozenset(),
+        scenario.decision_at,
+        10_000,
+        {"USD": Decimal(1)},
+        [{}],
+        (Decimal(1),),
+        costs=scenario.costs,
+        horizon_end=horizon_end,
+        bridge_repayment_policy="on-settlement-v1",
+    )
+    plan = optimize(aligned)
+    allocated = {a.bucket.cash_pool_id: a.incremental_reserve_minor for a in plan.allocations}
+    assert allocated["POOL-EARLY"] == 10_000
+    assert allocated["POOL-LATE"] == 0
+
+    with pytest.raises(ValueError, match="Horizon end"):
+        deterministic_requirements(
+            snaps,
+            (),
+            frozenset(),
+            scenario.decision_at,
+            50_000,
+            {"USD": Decimal(1)},
+            costs=scenario.costs,
+            horizon_end=scenario.decision_at,
+        )
+
+
+def test_paper_study_config_sets_on_settlement_repayment():
+    from t1fx.generation import generate_day
+
+    config = load_config(Path("configs/generation/paper-study.json"))
+    assert config.bridge_repayment_policy == "on-settlement-v1"
+    mini = config.model_copy(update={"trade_count": 30, "trading_days": 4})
+    generated = generate_day(mini, mini.start_date, 5, "test")
+    assert generated.scenario.bridge_repayment_policy == "on-settlement-v1"

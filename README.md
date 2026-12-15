@@ -1,18 +1,28 @@
 # T+1 Settlement and FX Funding Risk Engine
 
-A local research application that explains why securities trades miss payment deadlines and compares ways to allocate extra cash. Generate synthetic trades, train models, compare funding policies, and export results through a React dashboard.
+[![CI](https://github.com/26PB27-Final-Year-Project/t1-fx-risk/actions/workflows/ci.yml/badge.svg)](https://github.com/26PB27-Final-Year-Project/t1-fx-risk/actions/workflows/ci.yml)
+![Python 3.11](https://img.shields.io/badge/python-3.11-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+A local research application that explains why securities trades miss payment deadlines and compares ways to allocate extra cash. Generate synthetic trades, train risk and timing models, compare funding policies, and export reproducible results through a React dashboard or CLI.
 
 **T+1** means settlement is due on the next eligible business day after a trade. For example, a firm may need USD to pay for securities while its incoming funds are in EUR. If the currency conversion receipt arrives late, the payment can miss its deadline. This project lets students and researchers explore whether reserving extra cash reduces those simulated failures and what that reserve costs.
 
-You can complete an experiment in the dashboard after setup; no Python coding or copying artifact IDs is required.
+> **Research simulation only:** This application does not trade or move real money. Trades, operational delays, and costs are synthetic. FX reference prices come from Frankfurter and represent daily reference values, not live executable quotes.
 
-**Research simulation only:** the app does not trade or move money. Trades, operational delays and costs are synthetic. FX reference prices come from Frankfurter; they are daily reference values, not live executable quotes.
+## Key features
 
-## Setup and start
+- **Chronologically separated synthetic datasets:** Generates `train`, `tuning`, `calibration`, and `test` partitions with maturity recovery gaps, SHA-256 content checksums, JSON tables, and optional Parquet exports.
+- **Multi-currency calendars and FX routes:** Settles in USD with EUR, CAD, GBP, JPY, and INR funding routes, versioned 2026–2028 holiday snapshots, and selectable timing/calendar presets (`standard` vs. `near-deadline`, `global-2026-2027` vs. `global-2026-2027-ccil`).
+- **Frozen risk and FX timing models:** Trains rule, logistic, and XGBoost settlement-risk models (with reliability calibration and SHAP raw log-odds explanations) alongside FX receipt timing models (`empirical-route-survival-v1`, `calibrated-route-timing-v1`, and `fitted-timing-dependence-v1`).
+- **Funding optimizer and replay:** Compares fixed-reserve baselines (`fixed-0`, `fixed-0.5`, `fixed-1`), `deterministic-lp-v1`, and `scenario-lp-v1`, with opt-in `inventory-v1` securities settlement (shortages, partial fills, netting) and opt-in rolling multi-day treasury replay.
+- **Interactive React dashboard and research tooling:** Includes paired multi-seed/multi-budget research studies with pre-registered hypotheses and 95% confidence intervals, external observation validation, durable SQLite job execution, workspace backup/restore, and JSON/CSV exports.
 
-Use **Python 3.11** on Windows, macOS, and Linux. Install Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and Node.js 22.12+ with npm before continuing. The repository pins Python 3.11 for local use and CI; uv can download that interpreter during setup if it is missing. On macOS, install the XGBoost runtime with `brew install libomp` (requires Homebrew).
+## Quick start
 
-Open Terminal on macOS/Linux or PowerShell on Windows. Run these commands one at a time. They download the source, install the locked Python and frontend dependencies, and build the dashboard:
+Use **Python 3.11** on Windows, macOS, and Linux. Install Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and Node.js 22.12+ with npm before continuing. The repository pins Python 3.11 for local use and CI; `uv` can download that interpreter during setup if it is missing. On macOS, install the XGBoost runtime with `brew install libomp` (requires Homebrew).
+
+Run these commands from a terminal to clone the repository, install locked Python and frontend dependencies, and build the dashboard:
 
 ```sh
 git clone https://github.com/26PB27-Final-Year-Project/t1-fx-risk.git
@@ -22,151 +32,161 @@ npm ci --prefix frontend
 npm run build --prefix frontend
 ```
 
-Then start the API and background worker together:
+Start the API server and background worker together:
 
 ```sh
 uv run --no-sync python -m t1fx.cli start
 ```
 
-Open **http://127.0.0.1:8000/**. Press **Ctrl+C** to stop both services. The launcher checks dependencies, dashboard build and port availability; it never installs packages or creates data automatically. After frontend source changes, run the build command again and refresh your browser.
+Open **http://127.0.0.1:8000/** and press **Ctrl+C** to stop both services. The launcher verifies dependencies, dashboard build assets, and port availability; it never installs packages or creates data automatically. After frontend source changes, rebuild with `npm run build --prefix frontend` and refresh your browser.
 
-If you are using a downloaded copy of this project, first `cd` into the inner
-`t1-fx-risk-main` folder (the one containing `pyproject.toml`), then run the
-commands above. Frontend commands must be run from that folder with
-`--prefix frontend`, or directly from `frontend/`.
+If you downloaded a ZIP archive instead of cloning, first `cd` into the inner `t1-fx-risk-main` folder (containing `pyproject.toml`) before running the commands above. Frontend commands must be run from the repository root with `--prefix frontend`, or directly inside `frontend/`.
 
-On later visits, open a terminal in `t1-fx-risk` and run only the startup command. An empty workspace is expected on the first launch; create your first dataset below. Node.js is used to build the interface; Python serves the built interface and runs the engine.
+On subsequent runs, only the startup command is needed. An empty workspace is expected on the first launch; create a dataset from **Experiments** or run `uv run --no-sync t1fx bootstrap` for a quick CLI demo.
 
-For a different port, append `--port 8001`. For a separate workspace:
+Use `--port` for a custom port or `--artifacts` for an isolated workspace:
 
 ```sh
-uv run --no-sync python -m t1fx.cli --artifacts ./research-artifacts start
+uv run --no-sync python -m t1fx.cli --artifacts ./research-artifacts start --port 8001
 ```
 
-## Your first experiment
-
-1. Open **Experiments**. New experiments calculate a recent historical training window from the current online UTC date. Choose Quick preparation for these defaults, or set explicit research dates, trade count and seed. Use **Use recent training dates** to refresh a saved draft. Expand **Dataset assumptions** to switch between the standard T+2 FX lag and the **Near-deadline override (next joint day 15:00 NY)**, select `global-2026-2027` or `global-2026-2027-ccil` (CCIL INR 2026 only, rejecting 2027), or enable opt-in **Securities settlement (`inventory-v1`)** with shortages, partial fills and netting (default remains securities assumed available).
-2. Click **Prepare complete experiment** to generate data, train both models, compare funding policies and save results. If a dataset is selected, preparation uses it. **Create dataset** always uses the displayed generation settings.
-3. Watch **Preparation status** near the top. Jobs survive refreshes; failed stages can be retried using completed outputs. Worker availability appears in the top bar.
-4. For manual experiments, select the **FX timing method** (`empirical-route-survival-v1`, `calibrated-route-timing-v1`, or `fitted-timing-dependence-v1` fit on training receipts and calibrated on calibration), train models separately, choose a held-out scenario and compatible models, then set a **USD funding budget**. Expand timing assumptions to choose manual stress strata (`0`, `0.5`, `1`) or the fitted bundle dependence weight. Compare one budget or up to six budgets with identical inputs and timing draws.
-5. Open the resulting views, then download **experiment JSON** and **results CSV** from Review and export. On **Trades**, the probability column and trade detail panel read **"Chance of missing the deadline with no extra reserve"** and hide zero-reserve scores on funded-policy runs so they are not read as post-funding risk. Stage links at the top let you jump between sections.
+## Dashboard guide
 
 | Page | Purpose |
 | --- | --- |
-| Experiments | Create datasets, train models, compare budgets and export |
-| Trades | Inspect observable trade risk, FX conversions and lifecycle events |
-| Funding | Inspect cash reserves, solver status and replay costs |
-| Scenarios | Compare policies within the same experiment |
-| Model health | Inspect frozen model metrics, calibration and provenance |
+| Home | Overview, interactive saved-replay cost curve (hover for details, click to inspect), and quick links |
+| Experiments | Create datasets, train models, compare budgets, run studies, and export JSON/CSV |
+| Trades | Inspect observable trade risk, FX conversions, lifecycle events, and replay outcomes |
+| Funding | Allocate a USD reserve budget, inspect solver status, and compare pool allocations |
+| Scenarios | Compare realized costs and missed deadlines across policies on the same scenario |
+| Model health | Inspect frozen held-out metrics, calibration curves, and run external validation |
 
-Each results page offers a next-step action. Help text, reference rates and technical evidence expand on demand. Funding opens with the budget form; **New experiment** returns to preparation. Displayed experiment amounts are rounded to cents; exports retain full precision. Trades initially load in deadline order while model forecasts are calculated.
-Dataset choices include a short identifier to distinguish releases with the same
-date, trade count and seed.
+### Running your first experiment
 
-The evaluation calendar on Trades changes the observation time within a saved simulation. It supports 38 named timezones and requires online time synchronization. It does not run a live market simulation.
+1. Open **Experiments**. A mature historical start date is synchronized automatically from the online UTC clock and updates whenever **Trading days** changes. Expand **Dataset assumptions** to adjust synthetic failure/stress frequencies, choose **FX timing assumption** (`standard` T+2 value lag or `near-deadline` override), choose **Calendar bundle** (`global-2026-2027` or `global-2026-2027-ccil`), or switch **Securities settlement** to `inventory-v1` (shortage rate, sell trade rate, partial fills, and netting).
+2. Click **Prepare complete experiment** to generate a dataset, train both models, compare funding policies, and save the experiment record. When a saved dataset is selected, preparation reuses it; **Create dataset** always generates a new release from the current settings.
+3. Monitor **Preparation status** near the top of the page. Jobs are backed by SQLite, survive page refreshes, and can be canceled or retried from completed stages. Worker availability appears in the top bar.
+4. For step-by-step control, choose the **FX timing method** (`empirical-route-survival-v1`, `calibrated-route-timing-v1`, or `fitted-timing-dependence-v1`), train risk and timing models separately, select a held-out test day and compatible models, and enter a **Funding budget (USD)**. Expand **Timing assumptions** to set arrival draws, seeds, and stress weights (`0`, `0.5`, `1`, or the fitted bundle dependence weight). Compare a single budget or comma-separated sensitivity budgets.
+5. Open the resulting **Trades**, **Funding**, **Scenarios**, or **Model health** views, or download **JSON** / **CSV** exports from **Review and export**.
+
+Each results page ends with a suggested next step, and reference tables (such as execution schedules, FX source balances, and saved currency reference rates) expand on demand. Displayed monetary amounts are rounded for readability; JSON and CSV exports retain full precision.
+
+The **Evaluation controls** calendar on **Trades** shifts the observation timestamp within a saved simulation across 38 timezones (requiring online time synchronization) without altering the underlying scenario. On **Trades**, the probability column and detail panel display **"Chance of missing the deadline with no extra reserve"** and intentionally hide zero-reserve scores on funded-policy runs so they are not misread as post-funding risk.
 
 ## What the results mean
 
-An **experiment** links a dataset, trained models, an evaluation scenario, and funding-policy results. A **scenario** is one saved set of trades and events to replay. A **policy** is a rule for assigning extra cash. A **seed** makes randomized generation repeatable with the same configuration and inputs. A **held-out** scenario belongs to data reserved for evaluation rather than model fitting.
+An **experiment** links a dataset, trained models, an evaluation scenario, and funding-policy results. A **scenario** is one saved set of trades and events to replay. A **policy** is a rule for assigning extra cash. A **seed** makes randomized generation repeatable with the same inputs. A **held-out** scenario comes from the test partition reserved for evaluation rather than model fitting.
 
-- **Risk prediction:** estimated settlement failure probability under zero extra reserve ("Chance of missing the deadline with no extra reserve"). It does not directly drive the funding optimizer or represent post-funding risk, and funded-policy rows on **Trades** hide this score.
-- **Timing forecast:** estimated chance that an FX receipt arrives after a deadline. Shared receipt delays are an explicit stress stratum (`0`, `0.5`, `1`) unless using an opt-in `fitted-timing-dependence-v1` bundle fit on training receipts and calibrated on calibration.
-- **Funding plan:** recommended reserves under the selected budget. Its planning objective is distinct from actual replay cost; policies are judged better only when the paired 95% replay-cost interval stays strictly above zero.
-- **Replay outcome:** simulated settlement failures and costs after applying each policy. Identical outcomes are possible; inspect recorded evidence before attributing a cause. Single-day runs remain isolated by default; use **Rolling multi-day treasury replay (opt-in)** in Experiments to inspect carried unpaid draws, cost accrual and bridge capacity across consecutive held-out days.
+- **Risk prediction:** Estimated settlement failure probability under zero extra reserve (*"Chance of missing the deadline with no extra reserve"*). It does not drive the funding optimizer or represent post-funding risk.
+- **Timing forecast:** Estimated probability that an FX receipt becomes observable after a target time. Shared receipt delays use an explicit stress stratum (`0`, `0.5`, `1`) unless an opt-in `fitted-timing-dependence-v1` bundle is selected.
+- **Funding plan:** Recommended pool reserves under the selected USD budget. Its planning objective is separate from realized replay cost; policies are treated as better only when the paired 95% replay-cost savings interval stays strictly above zero.
+- **Replay outcome:** Simulated settlement failures and costs after applying each policy. Identical totals can have different causes—inspect failure reasons and trade lifecycles before drawing conclusions. Single-day runs are isolated by default; expand **Rolling multi-day treasury replay (opt-in)** in **Experiments** to carry closing cash, unpaid bridge draws, and cost accrual across consecutive held-out days.
 
-Training uses chronological training, tuning, calibration and test partitions, with gaps for outcome maturity. Preprocessing uses training data only. Test metrics never select hyperparameters. SHAP explains raw model log-odds, not causal effects or calibrated probability changes.
+Training uses strict chronological `train`, `tuning`, `calibration`, and `test` partitions separated by outcome-maturity gaps. Preprocessing fits on `train` only, test metrics never select hyperparameters, and SHAP explains raw model log-odds rather than causal effects.
 
 ## Data and reproducibility
 
-The guided workflow settles in USD, with EUR, CAD, GBP, JPY and INR funding routes. Generation uses dated FX references without a fixed-price fallback. US/EUR calendars have sourced 2026–2028 snapshots; CAD/GBP/JPY closures cover 2026–2027. INR remains an explicitly assumed weekday route; route cutoffs are assumptions. See [calendar sources](docs/calendars.md). Unsupported dates fail validation.
+The guided workflow settles in USD with EUR, CAD, GBP, JPY, and INR funding routes and dated Frankfurter FX references (without a fixed-price fallback). US/EUR payment calendars have sourced 2026–2028 snapshots; CAD/GBP/JPY closures cover 2026–2027. INR remains an assumed weekday calendar unless using `global-2026-2027-ccil` (2026 only). See [calendar sources](docs/calendars.md). Unsupported dates fail validation.
 
-Everything is stored in the chosen artifact directory, defaulting to `artifacts/`:
+All generated state lives in the artifact directory (default `artifacts/`):
 
-| Directory/file | Contents |
+| Directory / file | Contents |
 | --- | --- |
-| `datasets/` | JSON tables, optional Parquet, configurations and scenarios |
-| `models/` | Risk models, preprocessing, calibration and evaluation |
-| `timing_models/` | Timing distributions and frozen metrics |
-| `runs/` | Funding plans, saved rates, events, outcomes and metrics |
-| `experiments/` | Immutable experiment records linking datasets, models and runs |
-| `studies/`, `ood_studies/`, `research_designs/` | Research grids, frozen-model stress cohorts and their declared designs |
-| `external_validations/` | Locally supplied observations, frozen-model predictions and evaluation reports |
-| `jobs.sqlite3` | Durable job states, ownership and checkpoints |
+| `datasets/` | JSON tables, optional Parquet copies, resolved configurations, and scenarios |
+| `models/` | Risk models, preprocessing pipelines, calibrators, and held-out evaluations |
+| `timing_models/` | FX timing distributions and frozen metrics |
+| `runs/` | Funding plans, saved FX rates, observed events, outcomes, and metrics |
+| `experiments/` | Immutable experiment records linking datasets, models, and runs |
+| `studies/`, `ood_studies/`, `research_designs/` | Multi-dataset study results, OOD stress cohorts, and declared designs |
+| `external_validations/` | Externally supplied observation payloads, predictions, and evaluation reports |
+| `jobs.sqlite3` | Durable job queue, attempts, stage outputs, and cancellation state |
 
-Timestamps are timezone-aware UTC. The engine uses integer minor currency units; API monetary fields use decimal strings where defined. Checksums protect immutable artifacts—do not edit generated bundles. JSON exports include resolved settings, seeds, model evaluation, provenance and artifact references; CSV exports contain policy metrics, including budget sensitivity when present.
+Timestamps are timezone-aware UTC. Monetary calculations use integer minor currency units internally, while API JSON fields use decimal strings where defined. Checksums protect immutable artifacts—do not hand-edit published bundles.
 
-Internet access is needed for uncached FX prices and online time. Use **Check provider connectivity** in Experiments to diagnose provider failures. Synthetic accuracy is not evidence of real-world performance; repeated timing draws are not independent test days.
+Internet access is needed for uncached FX reference prices and online time synchronization. Synthetic accuracy does not establish real-world calibration, and repeated timing draws over the same test days are not independent episodes.
 
-The dataset list verifies file checksums and reads display metadata without decoding every table. Full table and chronological validation runs before eligibility checks and execution; successful checks are reused within the process, with file checksums still verified on every read. Model choices share one dataset validation and decision-time replay per batch. The first operation after restarting can therefore take longer than browsing or later operations.
+## Research studies, external validation, and workspace tools
 
-## Research studies and workspace tools
+Expand **Research study · all held-out days** in **Experiments** to select up to five datasets (hovering a dataset checkbox shows its full `dataset-...` ID), record a **Pre-registered hypothesis** and budgets, pick an FX timing method, and evaluate all test episodes across budgets, forecast seeds, and shared-delay strata (with optional feature-group ablations). Study reports surface **Planning objective (USD)** alongside **Failures avoided**, **USD saved**, **Replay cost verdict** (`lower_95 > 0`), timing-sensitivity diagnostics (including flat-run detection), and protocol flags for weak evidence (`< 10` episodes, `< 3` seeds, mismatched dates, mixed stress assumptions, or missing hypotheses). See the [research protocol](docs/research-studies.md) and [timing-sensitivity follow-up](docs/timing-sensitivity-followup.md).
 
-Expand **Research study** in Experiments to select up to five datasets, record a **pre-registered hypothesis** and budgets before running, select the FX timing method, and run all held-out days over budgets, forecast seeds and shared-delay strata. Jobs save completed stages for retry. Optional feature-group ablations refit models using training/tuning/calibration partitions only. Study tables display **Planning objective (USD)** alongside **Failures avoided**, **USD saved**, and **Replay cost verdict** (treating a policy as better only when `lower_95 > 0`), and flag cohorts with fewer than 10 independent episodes, fewer than 3 dataset seeds, mismatched dates, mixed stress assumptions, or missing hypotheses. Study JSON includes paired funding confidence intervals; CSV retains exact per-policy outcomes. See the [research protocol](docs/research-studies.md) before interpreting those intervals.
-New studies explain whether timing shifts changed forecasts, cash shortfalls and reserve decisions, including an explicit flat-run diagnostic when none changed. The [timing-sensitivity example](docs/timing-sensitivity-followup.md) includes verified results, negative cost findings and commands to reproduce them. The [operational and liquidity studies](docs/operational-stress-evidence.md) test changed synthetic conditions with frozen models. Researchers can also [evaluate externally supplied observations](docs/external-validation.md) directly from **Model health → External settlement validation** in the UI (or through the CLI). The included example is synthetic; until an operator-declared observed extract is scored, every accuracy claim remains synthetic.
+You can also score externally supplied trade/receipt extracts against a frozen risk model without retraining via **Model health → External settlement validation** or the CLI (`evaluate-external`). See [external validation](docs/external-validation.md) and [operational stress evidence](docs/operational-stress-evidence.md).
 
-Use [workspace tools](docs/workspace.md) for verified backups, restore into a new
-directory, storage inventory and reference-aware artifact archiving. Existing
-outputs are never overwritten by restore. Stop services before maintenance.
+Use [workspace tools](docs/workspace.md) (`t1fx workspace inventory|backup|restore|archive`) for verified backups, non-destructive restores into a new directory, storage inventories, and reference-aware archiving. Stop services before maintenance.
 
-Measure your own dataset loading with:
+Benchmark dataset loading and optional training memory/duration (retrieve `DATASET_ID` from `artifacts/datasets/`, the `Research study` tooltip, or `GET /api/v1/workflow/catalog`):
 
 ```sh
-uv run --no-sync python -m t1fx.cli benchmark --dataset DATASET_ID --output benchmark.json
+uv run --no-sync python -m t1fx.cli benchmark --dataset DATASET_ID --output benchmark.json --profile-training
 ```
 
-Use an ID from dataset details. Measurements report first/warm reads and Python
-allocation peaks. Add `--profile-training` to fit both models and record durations
-and process-lifetime peak resident memory on macOS/Linux. See the
-[20,000-trade capacity measurements](docs/performance-evidence.md), including the
-remaining cold-validation cost. Current release
-checks and remaining work are recorded in [release status](docs/delivery-status.md).
+See [20,000-trade capacity measurements](docs/performance-evidence.md) and [release status](docs/delivery-status.md).
 
-## Troubleshooting
+## CLI, configuration, and Makefile
 
-- **Worker unavailable:** Start the application with the launcher above. Jobs remain queued until a worker is available.
-- **Dates rejected:** Use **Use recent training dates**, or choose an earlier first trading date so all partitions and recovery gaps finish before today.
-- **Training fails on a small sample:** Generate more trades or use a different seed; each training partition needs suitable outcome classes.
-- **FX or time provider unavailable:** Check connectivity in Experiments and retry when the provider is reachable. Generation does not substitute fixed FX prices.
-- **Changes do not appear:** Rebuild the dashboard, restart the launcher after backend changes, and refresh the browser.
-- **Missing `sklearn` or XGBoost:** Run the complete `uv sync --frozen --python 3.11 --extra ml --extra parquet` setup command from the project root. The `ml` extra installs the training dependencies.
-- **Port 8000 is busy:** Stop the other app using it, or start this app with `uv run --no-sync python -m t1fx.cli start --port 8001` and open http://127.0.0.1:8001/.
+The package exposes `python -m t1fx.cli` (and the `t1fx` console script) with `--artifacts PATH` (default `artifacts`):
+
+| Command | Purpose |
+| --- | --- |
+| `start` / `serve` / `worker` | Supervise API + worker together, or run API and worker separately |
+| `bootstrap` / `demo` | Generate a synthetic demo scenario (or full model + 30-day bootstrap) |
+| `generate` / `validate-dataset` / `export-parquet` | Build, verify, or export datasets (`configs/generation/smoke.json`, `near-deadline.json`) |
+| `train` / `train-timing` / `score-model` | Train and score frozen settlement-risk or FX timing models |
+| `simulate` / `experiment` | Replay a scenario or run multi-budget held-out studies from the CLI |
+| `write-external-example` / `evaluate-external` | Export an example observation payload or score external observations |
+| `benchmark` / `workspace` | Measure read/training latency or manage backups and archives |
+
+Environment variables for `start` and `serve`: `T1FX_HOST` (default `127.0.0.1`), `T1FX_PORT` (default `8000`), and `T1FX_PROXY_HEADERS=1` (trust reverse-proxy headers).
+
+Convenience [Makefile](Makefile) targets (`PYTHON ?= .venv/bin/python`): `setup`, `test`, `demo`, `smoke`, `train`, `serve`, `worker`, `dashboard`, `browser-test`, `fixture`, `check`.
+
+API OpenAPI docs: **http://127.0.0.1:8000/docs** · Worker health: `GET /api/v1/workflow/health` · Full CLI flags: `uv run --no-sync python -m t1fx.cli --help`.
 
 ## Project structure
 
 | Path | Responsibility |
 | --- | --- |
-| `src/t1fx/` | Python API, worker, generation, models, simulator and funding optimizer |
-| `frontend/src/` | React dashboard and shared interface components |
-| `tests/` | Backend and integration tests |
-| `frontend/e2e/` | Browser acceptance tests |
-| `docs/` | Architecture, methodology and workflow documentation |
-| `artifacts/` | Generated local research outputs |
-
-The dashboard sends requests to the FastAPI server. A background worker executes queued generation, training and comparison jobs. Both use the same artifact directory; SQLite stores job state, while saved files hold datasets, models and simulation results.
+| `src/t1fx/` | FastAPI server, SQLite job worker, data generation, ML/timing models, simulator, and LP optimizer |
+| `frontend/src/` | React + TypeScript dashboard, shadcn/Radix UI primitives, and Recharts visualizations |
+| `configs/` | Generation presets (`smoke.json`, `near-deadline.json`) and scenario fixtures (`three-trades.json`) |
+| `scripts/` | Reproducible boundary, OOD, stress, and release verification scripts |
+| `tests/` | Python unit and integration test suite (`pytest`) |
+| `frontend/e2e/` | Playwright end-to-end browser tests (`chromium`, `firefox`, `webkit`) |
+| `docs/` | Architecture, methodology, calendar verification, and workflow documentation |
+| `artifacts/` | Local generated datasets, models, runs, studies, and job state (git-ignored) |
 
 ## Development and checks
 
 ```sh
 uv run --no-sync python -m pytest
+uv run --no-sync ruff check src tests
+uv run --no-sync python -m compileall -q src
 npm run build --prefix frontend
 npm run test:install --prefix frontend
 npm run test:e2e --prefix frontend
 ```
 
-Tests use frozen provider responses while exercising real generation, training and replay. Chromium, Firefox and WebKit each use a separate temporary workspace and local server, so their generated data cannot interfere. Build the dashboard before running them.
+Tests use frozen provider responses while exercising real generation, training, and replay. Playwright launches separate temporary workspaces and servers for Chromium, Firefox, and WebKit so browser tests remain isolated. Always run `npm run build --prefix frontend` before running browser tests.
 
-Standalone services remain available in separate terminals:
+Standalone services can be run in separate terminals:
 
 ```sh
 uv run --no-sync python -m t1fx.cli serve
 uv run --no-sync python -m t1fx.cli worker
 ```
 
-API schemas: **http://127.0.0.1:8000/docs**. Worker health: `/api/v1/workflow/health`. CLI reference: `uv run --no-sync python -m t1fx.cli --help`.
+## Troubleshooting
+
+- **Worker unavailable:** Start both processes together with `uv run --no-sync python -m t1fx.cli start` (or run `worker` alongside `serve`). Queued jobs wait until a worker starts.
+- **Dates rejected:** Change **Trading days** to auto-resolve the latest mature historical start date, or pick an earlier **First trading date** so all partitions and recovery gaps finish before today.
+- **Training fails on a small sample:** Increase the trade count (1,000+ across 10 trading days is recommended) or change the seed so each training partition contains both outcome classes.
+- **FX or time provider unavailable:** Verify internet access (or inspect `GET /api/v1/workflow/diagnostics` / `GET /api/v1/time`) and retry when reachable; generation never substitutes hardcoded FX quotes.
+- **UI changes do not appear:** Run `npm run build --prefix frontend`, restart `t1fx.cli start` if backend code changed, and refresh the browser.
+- **Missing `sklearn` or XGBoost:** Run `uv sync --frozen --python 3.11 --extra ml --extra parquet` from the project root (and `brew install libomp` on macOS).
+- **Port 8000 is busy:** Pass `--port 8001` to `t1fx.cli start` and open `http://127.0.0.1:8001/`.
 
 ## Detailed guides
 
-- [Frontend design system and component map](frontend/DESIGN.md): colors, typography, responsive layout and component conventions.
+- [Frontend design system and component map](frontend/DESIGN.md)
 - [UI workflow, recovery and limitations](docs/ui-workflow.md)
 - [Architecture](docs/architecture.md)
 - [Application and API](docs/application.md)
@@ -174,13 +194,19 @@ API schemas: **http://127.0.0.1:8000/docs**. Worker health: `/api/v1/workflow/he
 - [Funding optimization](docs/funding.md)
 - [Verification](docs/verification.md)
 
-This is a single-operator local research tool. Cancellation waits for an active training or solver stage to return. Public authentication, distributed execution and real-bank validation are outside its current scope.
+## Scope and limitations
+
+This is a single-operator local research tool. Job cancellation waits for the active training or solver stage to finish. Multi-user authentication, distributed execution, and live trading/real-bank validation are outside its current scope.
 
 ## Contributing and reporting problems
 
-Open an issue in this repository with the action you attempted, expected and actual behavior, operating system, and relevant error output. For reproducibility, include the configuration and seed; remove private information before sharing logs or exports.
+Open an issue with the action attempted, expected vs. actual behavior, operating system, and relevant error output. Include the configuration and seed for reproducibility, and remove any sensitive information before sharing logs or exports.
 
-For changes, create a branch, keep the scope focused, add tests for changed behavior, and run the checks above before opening a pull request. Describe the change and verification results. Preserve chronological data isolation, accounting invariants, and immutable artifact checks; do not commit generated datasets, model bundles, or local environment files.
+For code changes:
+1. Create a focused branch and add tests for changed behavior.
+2. Preserve chronological partition isolation, cash/securities conservation invariants, and immutable artifact checksums.
+3. Do not commit generated artifacts, datasets, model bundles, or local environment files.
+4. Run `pytest`, `ruff check`, frontend build, and Playwright checks before opening a pull request.
 
 ## License
 

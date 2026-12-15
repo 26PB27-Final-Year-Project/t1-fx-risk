@@ -226,6 +226,7 @@ def run_experiment(
                         run for run in comparison["runs"] if run["policy_id"] == "fixed-0"
                     )
                     for run in comparison["runs"]:
+                        plan = store.read(run["run_id"], "funding_plan.json")
                         rows.append(
                             {
                                 "dataset_id": dataset_id,
@@ -235,6 +236,7 @@ def run_experiment(
                                 "timing_bias_minutes": bias,
                                 "cost_multiplier": multiplier,
                                 **run,
+                                "planning_objective": str(plan["expected_cost_base"]),
                                 "failures_avoided_vs_no_reserve": baseline["failed_count"]
                                 - run["failed_count"],
                                 "cost_saved_vs_no_reserve": str(
@@ -276,6 +278,10 @@ def run_experiment(
                 ),
                 "mean_cost_saved": str(
                     sum((Decimal(r["cost_saved_vs_no_reserve"]) for r in group), Decimal(0))
+                    / len(group)
+                ),
+                "mean_planning_objective": str(
+                    sum((Decimal(r["planning_objective"]) for r in group), Decimal(0))
                     / len(group)
                 ),
             }

@@ -11,10 +11,11 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from t1fx.domain import CURRENCY_EXPONENT, Currency, Event, Outcome, RulePrediction, Scenario, whole
+from t1fx.external_validation import ExternalEvaluation, evaluate_external, example_from_dataset
 from t1fx.jobs import JobConflict, JobStore, RecomputeRequest
 from t1fx.models import ModelStore, ModelUnavailable, RiskModel
 from t1fx.online_clock import OnlineClockUnavailable, online_time
@@ -41,7 +42,26 @@ class TradeView(BaseModel):
     executed_at: datetime
     deadline_at: datetime
     minutes_to_deadline: float
+    side: Literal["BUY", "SELL"] = "BUY"
+    security_quantity: int = 100
     prediction: RulePrediction
+
+
+class RollingTreasuryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    dataset_id: str = Field(pattern=r"^dataset-[0-9a-f]{20}$")
+    bridge_capacity_usd: str = Field(
+        default="0", pattern=r"^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$"
+    )
+    window1_draw_usd: str = Field(
+        default="0", pattern=r"^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$"
+    )
+
+
+class ExternalValidationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    model_id: str = Field(pattern=r"^model-[0-9a-f]{20}$")
+    evaluation: ExternalEvaluation
 
 
 class TradePage(BaseModel):
@@ -214,6 +234,8 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
                 {
                     "model_id": path.stem,
                     "dataset_id": model.dataset_id,
+                    "method": model.method,
+                    "fitted_common_shock_weight": model.fitted_common_shock_weight,
                     "eligible": not reasons,
                     "reasons": reasons,
                     "trained_through": model.trained_through.isoformat(),
@@ -317,6 +339,8 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
                     executed_at=trade["executed_at"],
                     deadline_at=snapshot["horizon_at"],
                     minutes_to_deadline=snapshot["minutes_to_settlement_deadline"],
+                    side=trade.get("side", "BUY"),
+                    security_quantity=trade.get("security_quantity", 100),
                     prediction=scores[trade["trade_id"]],
                 )
             )
@@ -578,7 +602,15 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
         if body.timing_model_id:
             from t1fx.timing import load_model
 
-            load_model(store.root, body.timing_model_id)
+            timing_model, _ = load_model(store.root, body.timing_model_id)
+            if (
+                body.common_shock_weight is None
+                and timing_model.fitted_common_shock_weight is None
+            ):
+                raise HTTPException(
+                    422,
+                    "Selected timing model has no fitted dependence weight; provide a manual common-shock weight.",
+                )
             from t1fx.workflow import ensure_timing_compatible
 
             try:
@@ -589,6 +621,10 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
                 )
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
+        elif body.common_shock_weight is None:
+            raise HTTPException(
+                422, "Fitted common-shock weight requires selecting a fitted timing model."
+            )
         if body.evaluation_local is not None:
             from zoneinfo import ZoneInfo
 
@@ -761,7 +797,13 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
             try:
                 model, metrics = load_model(store.root, path.stem)
                 timing.append(
-                    {"model_id": path.stem, "dataset_id": model.dataset_id, "metrics": metrics}
+                    {
+                        "model_id": path.stem,
+                        "dataset_id": model.dataset_id,
+                        "method": model.method,
+                        "fitted_common_shock_weight": model.fitted_common_shock_weight,
+                        "metrics": metrics,
+                    }
                 )
             except (ValueError, OSError) as exc:
                 errors.append({"artifact": path.stem, "message": str(exc)})
@@ -907,6 +949,90 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
                     "message": str(exc) + " Check HTTPS access, proxy settings and retry.",
                 }
         return results
+
+    @app.post("/api/v1/workflow/rolling-treasury")
+    def workflow_rolling_treasury(body: RollingTreasuryRequest, request: Request):
+        require_local_origin(request)
+        from t1fx.treasury import simulate_rolling
+        from t1fx.workflow import dataset_scenarios
+
+        try:
+            _, scenarios = dataset_scenarios(store.root, body.dataset_id)
+            if not scenarios:
+                raise ValueError("No held-out test scenarios in dataset")
+            ordered = tuple(sorted(scenarios, key=lambda s: s.starts_at))
+            cap_minor = int(Decimal(body.bridge_capacity_usd) * 100)
+            draw_minor = int(Decimal(body.window1_draw_usd) * 100)
+            first_buckets = sorted({t.bucket for t in ordered[0].trades}, key=lambda b: b.key)
+            if not first_buckets:
+                raise ValueError("No cash pools found in held-out scenarios")
+            all_buckets = sorted({t.bucket for s in ordered for t in s.trades}, key=lambda b: b.key)
+            capacity = {b: cap_minor for b in all_buckets} if cap_minor > 0 else None
+            funding_list = [{} for _ in ordered]
+            if draw_minor > 0:
+                funding_list[0] = {first_buckets[0]: draw_minor}
+            days = simulate_rolling(
+                ordered,
+                funding_by_scenario=tuple(funding_list),
+                bridge_capacity=capacity,
+            )
+            return {
+                "dataset_id": body.dataset_id,
+                "windows": [
+                    {
+                        "scenario_id": day.scenario_id,
+                        "opening_cash_minor": day.opening_minor,
+                        "closing_cash_minor": day.closing_minor,
+                        "bridge_outstanding_minor": day.bridge_outstanding_minor,
+                        "bridge_costs": {
+                            b.key: str(cost) for b, cost in day.result.bridge_costs.items()
+                        },
+                        "missed_deadlines": sum(
+                            o.missed_contractual_deadline is True for o in day.result.outcomes
+                        ),
+                        "conserved": True,
+                    }
+                    for day in days
+                ],
+                "note": "Opt-in multi-day rolling replay on held-out scenarios; single-day dashboard runs remain unchanged.",
+            }
+        except FileNotFoundError as exc:
+            raise HTTPException(404, f"Dataset not found: {exc}") from exc
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/v1/external-validations")
+    def list_external_validations():
+        ext_store = RunStore(store.root / "external_validations")
+        errors = []
+        items = []
+        for entry in ext_store.list_runs(errors=errors):
+            try:
+                report = ext_store.read(entry["run_id"], "report.json")
+                items.append({"validation_id": entry["run_id"], "report": report})
+            except (ValueError, OSError, KeyError) as exc:
+                errors.append({"artifact": entry["run_id"], "message": str(exc)})
+        return {"items": items, "errors": errors}
+
+    @app.get("/api/v1/external-validations/example")
+    def external_validation_example(dataset_id: str):
+        try:
+            return example_from_dataset(store.root, dataset_id).model_dump(mode="json")
+        except FileNotFoundError as exc:
+            raise HTTPException(404, f"Dataset not found: {exc}") from exc
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/v1/external-validations")
+    def run_external_validation(body: ExternalValidationRequest, request: Request):
+        require_local_origin(request)
+        try:
+            evaluated_at = datetime.fromisoformat(online_time()["utc_now"])
+            return evaluate_external(
+                store.root, body.model_id, body.evaluation, evaluated_at=evaluated_at
+            )
+        except (ValueError, KeyError, OSError, ModelUnavailable) as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     dashboard = Path(os.environ.get("T1FX_DASHBOARD_DIR", Path(__file__).parent / "dashboard"))
     if (dashboard / "index.html").is_file():

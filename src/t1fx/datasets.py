@@ -290,14 +290,29 @@ def publish_dataset(
                     raise ValueError(f"Parquet round trip changed {name}")
                 files[parquet_name] = _hash_file(staging / parquet_name)
                 table_entries[name]["parquet"] = parquet_name
+        securities_mode = config.get("securities_mode", "assumed-available")
+        securities_line = (
+            f"- Securities mechanisms: inventory-v1 (shortage_rate={config.get('security_shortage_rate', 0.0)}, "
+            f"partial_fill={config.get('partial_fill_allowed', False)}, "
+            f"netting={config.get('netting_enabled', False)}, "
+            f"sell_rate={config.get('security_sell_rate', 0.0)})\n"
+            if securities_mode == "inventory-v1"
+            else "- Securities mechanisms: assumed-available (securities available in scenario assumption)\n"
+        )
+        securities_note = (
+            "Settlement requires securities inventory as well as cash and an open route under the configured partial-fill and netting rules."
+            if securities_mode == "inventory-v1"
+            else "Securities are assumed available."
+        )
         card = (
             f"# Dataset {dataset_id}\n\nSynthetic research data; not observed market activity.\n\n"
             f"- Seed: {config['seed']}\n- Trades: {report['trade_count']}\n"
             f"- Snapshots: {report['snapshot_count']}\n- Deadline failures: {report['failed_count']}\n"
             f"- Censored trades: {report['censored_count']}\n- Reference policy: fixed-0\n"
+            f"{securities_line}"
             f"- Formats: {', '.join(identity['formats'])}\n\n"
             "Selected calendars have versioned sources; other calendars and FX cutoffs remain declared assumptions. "
-            "Purchases use the configured settlement currency (USD by default). Securities are assumed available. Each day is an "
+            f"Purchases use the configured settlement currency (USD by default). {securities_note} Each day is an "
             "independent cash pool episode; balances do not roll across days. Opening cash and fully "
             "committed FX receipts are separate resources. No optimizer intervention is applied.\n\n"
             "Partitions contain whole trading days. All labels in one partition mature before the "

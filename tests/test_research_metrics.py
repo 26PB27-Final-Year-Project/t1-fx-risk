@@ -30,3 +30,55 @@ def test_one_episode_has_no_interval_and_assumptions_are_separate():
     evidence = rows()[:1]
     assert policy_uncertainty(evidence)[0]["cost_saved"]["lower_95"] is None
     assert len(policy_uncertainty(evidence + [evidence[0] | {"common_shock_weight": 1}])) == 2
+
+
+def test_replay_cost_verdict_and_planning_objective_stay_distinct():
+    # Negative or crossing-zero replay cost intervals must not be judged better, even with lower planning objective.
+    mixed = [
+        dict(
+            currency="USD",
+            budget_limit="15000.00",
+            policy_id="scenario-lp-v1",
+            dataset_id=seed,
+            scenario_id=f"day-{day}",
+            planning_objective="50.00",
+            failures_avoided_vs_no_reserve=1,
+            cost_saved_vs_no_reserve=val,
+        )
+        for seed, vals in (("s1", ("-6.00", "7.08")), ("s2", ("-2.10", "0.50")), ("s3", ("-1.20", "-0.35")))
+        for day, val in enumerate(vals)
+    ]
+    summary = policy_uncertainty(mixed)
+    assert len(summary) == 1
+    assert summary[0]["planning_objective"]["mean"] == 50.0
+    assert summary[0]["beats_no_reserve_on_replay_cost"] is False
+    assert summary[0]["replay_cost_verdict"] in ("NEGATIVE_ON_REPLAY_COST", "INTERVAL_CROSSES_ZERO")
+    positive = [row | {"cost_saved_vs_no_reserve": "12.00"} for row in mixed]
+    better = policy_uncertainty(positive)
+    assert better[0]["beats_no_reserve_on_replay_cost"] is True
+    assert better[0]["replay_cost_verdict"] == "BETTER_ON_REPLAY_COST"
+
+
+def test_study_protocol_checks_flag_small_cohorts_missing_hypothesis_and_mixed_stress(tmp_path):
+    from t1fx.studies import StudyRequest, study_protocol_checks
+
+    for suffix, seed, stress in (("a", 7, 0.1), ("b", 42, 0.3)):
+        directory = tmp_path / "datasets" / f"dataset-{suffix * 20}"
+        directory.mkdir(parents=True)
+        (directory / "resolved_config.json").write_text(
+            f'{{"seed": {seed}, "start_date": "2026-07-06", "trading_days": 10, "funding_stress_rate": {stress}}}'
+        )
+    req = StudyRequest(
+        dataset_ids=["dataset-" + "a" * 20, "dataset-" + "b" * 20],
+        budgets=[15000],
+        hypothesis="",
+    )
+    checks = study_protocol_checks(tmp_path, req, 4)
+    assert checks["independent_episodes"] == 4
+    assert checks["same_dates"] is True
+    assert checks["separate_stress_regimes"] is False
+    assert checks["hypothesis_preregistered"] is False
+    assert any("< 10" in flag for flag in checks["flags"])
+    assert any("< 3" in flag for flag in checks["flags"])
+    assert any("separate studies" in flag for flag in checks["flags"])
+    assert any("hypothesis" in flag for flag in checks["flags"])

@@ -201,3 +201,89 @@ def test_timing_uncertainty_changes_reserve_and_realised_replay(tmp_path):
         runs["scenario-lp-v1"]["run_id"],
         "scenario.json",
     )
+
+
+def test_fitted_timing_dependence_fits_train_calibrates_on_calibration_and_ignores_test(
+    tmp_path, monkeypatch
+):
+    import json
+    from pathlib import Path
+
+    from t1fx.datasets import generate_release
+    from t1fx.domain import Scenario
+    from t1fx.generation import GenerationConfig, load_config
+    from t1fx.timing import FITTED_DEPENDENCE_METHOD, forecast_arrivals, load_model, train_timing
+
+    config = GenerationConfig.model_validate(
+        load_config(Path("configs/generation/smoke.json")).model_dump()
+        | {"trade_count": 120, "trading_days": 6}
+    )
+    manifest = generate_release(config, tmp_path, "json")
+    dataset_id = manifest["dataset_id"]
+    fitted = train_timing(tmp_path, dataset_id, method=FITTED_DEPENDENCE_METHOD)
+    model_id = fitted["timing_model_id"]
+    model, metrics = load_model(tmp_path, model_id)
+    assert model.method == FITTED_DEPENDENCE_METHOD
+    assert model.fitted_common_shock_weight is not None
+    assert 0 <= model.fitted_common_shock_weight <= 1
+    assert metrics["dependence_fit"]["used_test_split"] is False
+    assert metrics["dependence_fit"]["calibrated_weight"] == model.fitted_common_shock_weight
+
+    # Mutating test split labels/events in memory must not alter the fitted weight or training support.
+    directory = tmp_path / "datasets" / dataset_id
+    events_path = directory / manifest["tables"]["events"]["json"]
+    original_events = json.loads(events_path.read_text())
+    mutated_events = [
+        e for e in original_events if not (e["split"] == "test" and e["event_type"] == "FX_CREDITED")
+    ]
+    orig_read_text = Path.read_text
+    monkeypatch.setattr(
+        "t1fx.datasets.validate_dataset",
+        lambda root, did, reuse_verified=True: manifest,
+    )
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda self, *args, **kwargs: (
+            json.dumps(mutated_events)
+            if self == events_path
+            else orig_read_text(self, *args, **kwargs)
+        ),
+    )
+    retrained = train_timing(tmp_path, dataset_id, method=FITTED_DEPENDENCE_METHOD)
+    retrained_model, _ = load_model(tmp_path, retrained["timing_model_id"])
+    assert retrained_model.fitted_common_shock_weight == model.fitted_common_shock_weight
+    assert retrained_model.delays_seconds == model.delays_seconds
+
+    scenario_id = next(
+        r["scenario_id"]
+        for r in json.loads((directory / manifest["tables"]["fx_legs"]["json"]).read_text())
+        if r["split"] == "test"
+    )
+    scenario = Scenario.model_validate_json(
+        (directory / "scenarios" / f"{scenario_id}.json").read_text()
+    )
+    draws, weights, forecast_fitted = forecast_arrivals(
+        model,
+        scenario.fx_legs,
+        frozenset(),
+        scenario.decision_at,
+        {},
+        count=10,
+        common_shock_weight=None,
+    )
+    assert len(draws) == 10 and sum(weights) == 1
+    assert forecast_fitted["common_shock_weight"] == model.fitted_common_shock_weight
+    assert forecast_fitted["correlation_classification"] == "fitted_and_calibrated_quantile_mixture"
+    for stratum in (0, 0.5, 1):
+        _, _, forecast_stratum = forecast_arrivals(
+            model,
+            scenario.fx_legs,
+            frozenset(),
+            scenario.decision_at,
+            {},
+            count=10,
+            common_shock_weight=stratum,
+        )
+        assert forecast_stratum["common_shock_weight"] == stratum
+        assert forecast_stratum["correlation_classification"] == "assumed_quantile_mixture"

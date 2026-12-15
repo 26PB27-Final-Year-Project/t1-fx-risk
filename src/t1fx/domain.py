@@ -60,8 +60,9 @@ class Trade(Contract):
     affirmation_cutoff_at: AwareDatetime
     settlement_open_at: AwareDatetime
     contractual_deadline_at: AwareDatetime
-    side: Literal["BUY"] = "BUY"
+    side: Literal["BUY", "SELL"] = "BUY"
     instrument_type: Literal["CASH_EQUITY"] = "CASH_EQUITY"
+    security_quantity: Annotated[int, Field(strict=True, gt=0)] = 100
 
     @model_validator(mode="after")
     def chronology(self):
@@ -152,6 +153,12 @@ class OpeningCash(Contract):
     amount_minor: Minor
 
 
+class OpeningSecurity(Contract):
+    book_id: str = Field(min_length=1)
+    security_id: str = Field(min_length=1)
+    quantity: Minor
+
+
 class CostProfile(Contract):
     profile_id: str = "assumed-costs-v1"
     annual_bridge_rate: Decimal = Field(default=Decimal("0.05"), ge=0)
@@ -188,6 +195,10 @@ class Scenario(Contract):
     bridge_repayment_policy: Literal["horizon-v1", "on-settlement-v1", "above-buffer-v1"] = "horizon-v1"
     bridge_repayment_buffer_minor: Annotated[int, Field(ge=0)] = 0
     costs: CostProfile = CostProfile()
+    securities_mode: Literal["assumed-available", "inventory-v1"] = "assumed-available"
+    opening_securities: tuple[OpeningSecurity, ...] = ()
+    partial_fill_allowed: bool = False
+    netting_enabled: bool = False
     assumption: str = "Synthetic cash-equity scenario; securities assumed available."
 
     @model_validator(mode="after")
@@ -200,6 +211,7 @@ class Scenario(Contract):
             ("FX leg", [f.fx_leg_id for f in self.fx_legs]),
             ("source", [s.source_id for s in self.funding_sources]),
             ("opening balance", [b.bucket.key for b in self.opening_cash]),
+            ("opening security", [(s.book_id, s.security_id) for s in self.opening_securities]),
         ):
             if len(ids) != len(set(ids)):
                 raise ValueError(f"Duplicate {label} ID")
@@ -278,14 +290,21 @@ class Posting(Contract):
     amount_minor: Annotated[int, Field(strict=True)]
     effective_at: AwareDatetime
     available_at: AwareDatetime
-    kind: Literal["FX_CREDIT", "FX_SOURCE_DEBIT", "SETTLEMENT", "BRIDGE_DRAW", "BRIDGE_REPAYMENT"]
+    kind: Literal[
+        "FX_CREDIT",
+        "FX_SOURCE_DEBIT",
+        "SETTLEMENT",
+        "BRIDGE_DRAW",
+        "BRIDGE_REPAYMENT",
+        "SALE_PROCEEDS",
+    ]
     source_ref: str
 
     @model_validator(mode="after")
     def valid_posting(self):
         if self.available_at < self.effective_at:
             raise ValueError("Cash movement cannot be known before its effective time")
-        credit = self.kind in ("FX_CREDIT", "BRIDGE_DRAW")
+        credit = self.kind in ("FX_CREDIT", "BRIDGE_DRAW", "SALE_PROCEEDS")
         if self.amount_minor == 0 or (self.amount_minor > 0) != credit:
             raise ValueError("Posting sign does not match cash movement kind")
         return self

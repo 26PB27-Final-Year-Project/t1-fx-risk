@@ -50,7 +50,7 @@
   --foreground: var(--ink);
   --card: rgb(255 255 255 / 78%);
   --card-foreground: var(--foreground);
-  --popover: var(--card);
+  --popover: var(--white);
   --popover-foreground: var(--foreground);
   --primary: var(--blue);
   --primary-foreground: var(--white);
@@ -71,7 +71,7 @@
   --warning: color-mix(in srgb, var(--red) 50%, var(--green));
   --radius: .65rem;
   --chart-1: var(--primary);
-  --chart-2: var(--success);
+  --chart-2: var(--primary);
   --chart-3: var(--warning);
   --sidebar: #fafafa;
   --sidebar-foreground: var(--foreground);

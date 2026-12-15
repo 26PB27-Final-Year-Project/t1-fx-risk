@@ -37,7 +37,7 @@ def run_comparison(
     timing_model_id: str | None = None,
     scenario_seed: int = 42,
     scenario_count: int = 200,
-    common_shock_weight: float = 0.5,
+    common_shock_weight: float | None = 0.5,
     timing_bias_minutes: int = 0,
     fx_rate_snapshot: dict | None = None,
 ) -> dict:
@@ -45,6 +45,8 @@ def run_comparison(
         raise ValueError("Timing bias must be integer minutes between -1440 and 1440")
     if timing_bias_minutes and timing_model_id is None:
         raise ValueError("Timing bias requires a saved timing model")
+    if common_shock_weight is None and timing_model_id is None:
+        raise ValueError("Fitted common-shock weight requires a saved timing model")
     # Deliberately stop the reference replay at decision time before constructing plans.
     reference = simulate(scenario, until=scenario.decision_at)
     snapshots = build_snapshots(reference, scenario.decision_at)
@@ -271,7 +273,11 @@ def run_comparison(
             metadata["timing_model_id"] = timing_model_id
             metadata["scenario_seed"] = scenario_seed
         metadata["scenario_count"] = scenario_count
-        metadata["common_shock_weight"] = common_shock_weight
+        metadata["common_shock_weight"] = (
+            timing_forecasts["common_shock_weight"]
+            if timing_forecasts is not None
+            else common_shock_weight
+        )
         metadata["timing_bias_minutes"] = timing_bias_minutes
         run_id = store.publish(artifacts, metadata)
         reports.append({"run_id": run_id, "policy_id": plan.policy_id, **metrics})

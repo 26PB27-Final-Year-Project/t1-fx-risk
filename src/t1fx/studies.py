@@ -41,6 +41,12 @@ class StudyRequest(BaseModel):
     )
     train_risk: bool = True
     feature_ablations: bool = False
+    timing_method: Literal[
+        "empirical-route-survival-v1",
+        "calibrated-route-timing-v1",
+        "fitted-timing-dependence-v1",
+    ] = "empirical-route-survival-v1"
+    hypothesis: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
     def valid_grid(self):
@@ -56,6 +62,68 @@ class StudyRequest(BaseModel):
         self.timing_bias_minutes = sorted(set(self.timing_bias_minutes))
         self.cost_multipliers = sorted(set(self.cost_multipliers))
         return self
+
+
+def study_protocol_checks(root, request, episodes: int) -> dict:
+    configs = []
+    for dataset_id in request.dataset_ids:
+        path = Path(root) / "datasets" / dataset_id / "resolved_config.json"
+        if path.is_file():
+            configs.append(json.loads(path.read_text()))
+    distinct_seeds = sorted({cfg["seed"] for cfg in configs if "seed" in cfg})
+    date_windows = sorted(
+        {(cfg.get("start_date"), cfg.get("trading_days")) for cfg in configs}
+    )
+    stress_regimes = {
+        (
+            str(cfg.get("opening_cash_fraction")),
+            cfg.get("funding_stress_rate"),
+            str(cfg.get("funding_stress_fraction")),
+            cfg.get("late_confirmation_rate"),
+            cfg.get("ssi_mismatch_rate"),
+            cfg.get("missed_fx_cutoff_rate"),
+            cfg.get("fx_early_rate"),
+            cfg.get("fx_on_time_rate"),
+            cfg.get("fx_missing_rate"),
+            cfg.get("fx_late_minutes"),
+            tuple(
+                (r.get("sell_currency"), r.get("buy_currency"), r.get("value_lag"), r.get("credit_time"))
+                for r in cfg.get("fx_routes", ())
+            ),
+        )
+        for cfg in configs
+    }
+    same_dates = len(date_windows) <= 1
+    separate_stress = len(stress_regimes) <= 1
+    hypothesis_recorded = bool(request.hypothesis.strip())
+    flags = []
+    if episodes < 10:
+        flags.append(
+            f"Only {episodes} independent held-out episodes (< 10); treat intervals as weak evidence."
+        )
+    if configs and len(distinct_seeds) < 3:
+        flags.append(
+            f"Only {len(distinct_seeds)} dataset seed(s) (< 3); add independent dataset seeds with identical dates instead of forecast repeats."
+        )
+    if not same_dates:
+        flags.append("Selected datasets do not share identical start dates and trading-day counts.")
+    if not separate_stress:
+        flags.append(
+            "Selected datasets mix different liquidity or operational stress assumptions; keep liquidity and operational stress in separate studies."
+        )
+    if not hypothesis_recorded:
+        flags.append(
+            "No pre-registered hypothesis recorded; write hypothesis and budgets before inspecting test outcomes."
+        )
+    return {
+        "independent_episodes": episodes,
+        "dataset_seeds": distinct_seeds,
+        "same_dates": same_dates,
+        "separate_stress_regimes": separate_stress,
+        "hypothesis_preregistered": hypothesis_recorded,
+        "budgets_preregistered": [str(b) for b in request.budgets],
+        "flags": flags,
+    }
 
 
 def validate_study(root, request):
@@ -92,7 +160,11 @@ def validate_study(root, request):
         raise ValueError(
             f"Study needs {units} comparisons; limit is 240. Reduce datasets or grid sizes."
         )
-    return {"episodes": episodes, "comparisons": units}
+    return {
+        "episodes": episodes,
+        "comparisons": units,
+        "protocol_checks": study_protocol_checks(root, request, episodes),
+    }
 
 
 def execute_study(root, payload, checkpoint, progress):
@@ -132,7 +204,9 @@ def _execute(root, request, checkpoint, progress):
             }
         if "timing_model_id" not in part:
             progress("Training timing model", outputs)
-            part["timing_model_id"] = train_timing(root, dataset_id)["timing_model_id"]
+            part["timing_model_id"] = train_timing(
+                root, dataset_id, method=request.timing_method
+            )["timing_model_id"]
             progress("Saved timing model", outputs)
         timing, metrics = load_model(root, part["timing_model_id"])
         evaluations.setdefault(dataset_id, {}).update(
@@ -186,6 +260,7 @@ def _execute(root, request, checkpoint, progress):
     record = {
         "kind": "study",
         "configuration": request.model_dump(mode="json"),
+        "protocol_checks": counts["protocol_checks"],
         "comparisons": rows,
         "uncertainty": policy_uncertainty(rows),
         "model_evaluation": evaluations,

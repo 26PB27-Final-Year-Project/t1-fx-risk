@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Popover } from 'radix-ui';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -10,6 +10,20 @@ export function localParts(instant: string, zone: string) {
   const parts = new Intl.DateTimeFormat('en-CA', {timeZone:zone, year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(instant));
   const p = Object.fromEntries(parts.map(x=>[x.type,x.value]));
   return {day:`${p.year}-${p.month}-${p.day}`,clock:`${p.hour}:${p.minute}`};
+}
+function zonedToUtcIso(day: string, clock: string, zone: string, fallbackIso: string) {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  const cm = /^(\d{2}):(\d{2})$/.exec(clock);
+  if (!dm || !cm) return fallbackIso;
+  const wallUtc = Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), Number(cm[1]), Number(cm[2]));
+  const offset = (utcMs: number) => {
+    const lp = localParts(new Date(utcMs).toISOString(), zone);
+    const [ly, lm, ld] = lp.day.split('-').map(Number);
+    const [lh, lmin] = lp.clock.split(':').map(Number);
+    return Date.UTC(ly, lm - 1, ld, lh, lmin) - utcMs;
+  };
+  const first = wallUtc - offset(wallUtc);
+  return new Date(wallUtc - offset(first)).toISOString();
 }
 const contextRequests=new Map<string,Promise<any>>();
 function context(runId:string){const key=`/runs/${runId}/evaluation-context`;let pending=contextRequests.get(key);if(!pending){pending=request(key).finally(()=>contextRequests.delete(key));contextRequests.set(key,pending);}return pending;}
@@ -38,6 +52,8 @@ export function Evaluation({run,onResult}: {run:{run_id:string;decision_at:strin
   const maximum = bounds && now !== null ? localParts(new Date(Math.min(Date.parse(bounds.ends_at)-1, now)).toISOString(),zone) : null;
   const initial = localParts(run.decision_at,zone);
   const [day,setDay]=useState(initial.day), [clock,setClock]=useState(initial.clock), [error,setError]=useState(''), [jobId,setJobId]=useState(()=>localStorage.getItem('evaluation-job:'+run.run_id)||''),[busy,setBusy]=useState(()=>!!localStorage.getItem('evaluation-job:'+run.run_id));
+  const lastRunKey = useRef(`${run.run_id}:${run.decision_at}`);
+  useEffect(()=>{const key=`${run.run_id}:${run.decision_at}`;if(lastRunKey.current===key)return;lastRunKey.current=key;const nextParts=localParts(run.decision_at,zone);setDay(nextParts.day);setClock(nextParts.clock);setError('');const savedJob=localStorage.getItem('evaluation-job:'+run.run_id)||'';setJobId(savedJob);setBusy(!!savedJob);},[run.run_id,run.decision_at,zone]);
   const selected = `${day}T${clock}`;
   const outside = !!(minimum && maximum && (selected < `${minimum.day}T${minimum.clock}` || selected > `${maximum.day}T${maximum.clock}`));
   useEffect(()=>{if(!jobId)return;let live=true;let timer:ReturnType<typeof setTimeout>;
@@ -49,7 +65,7 @@ export function Evaluation({run,onResult}: {run:{run_id:string;decision_at:strin
     }catch(e){if(live){if((e as {status?:number}).status===404){finish();setError('The previous evaluation job is no longer available. Apply evaluation again.');}else{setError(String(e));timer=setTimeout(poll,5000);}}}}
     void poll();return()=>{live=false;clearTimeout(timer);};},[jobId]);
   async function apply(){setBusy(true);setError('');try{const m=await request(`/runs/${run.run_id}/metrics`);const job=await request(`/runs/${run.run_id}/funding/recompute`,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({...bounds?.replay_settings,liquidity_limit:m.metrics.budget_limit,evaluation_local:`${day}T${clock}:00`,evaluation_timezone:zone})});localStorage.setItem('evaluation-job:'+run.run_id,job.job_id);setJobId(job.job_id);}catch(e){setBusy(false);setError(String(e));}}
-  return <section className="evaluation-controls" aria-label="Evaluation controls"><div className="evaluation-date-group"><h3 className="evaluation-caption">Observe trades at</h3><div className="evaluation-date-fields"><Label>Evaluation date<CalendarPicker value={day} onChange={setDay} min={minimum?.day} max={maximum?.day}/></Label><Label>Local time<Input aria-label="Evaluation local time" type="time" value={clock} onChange={e=>setClock(e.target.value)}/></Label></div></div><div className="evaluation-zone-group"><h3 className="evaluation-caption">Interpret local time in</h3><Label>Timezone · 38 options<Select label="Evaluation timezone" value={zone} onValueChange={next=>{setZone(next);localStorage.setItem('evaluation-zone',next);}} options={ZONES.map(value=>({value,label:value.replaceAll('_',' ')}))}/></Label></div><Button disabled={busy||!clock||!bounds||!synchronized||outside} onClick={()=>void apply()}>{busy?'Evaluating…':'Apply evaluation'}</Button><p className="evaluation-note">Replay saved observations and funding. Choose a past time within this run.{minimum && maximum && <> Available: {minimum.day} {minimum.clock} through {maximum.day} {maximum.clock} ({zone}).</>}</p>{outside && <p role="alert" className="evaluation-error">Choose a time within this run’s available range. Future evaluation times are unavailable. Select a run covering your chosen date.</p>}{!online && !clockError && <p className="evaluation-note">Synchronizing date and time online…</p>}{online && <p className="evaluation-note">Online time ({zone}): {localParts(new Date(Date.parse(online.utc_now)+Math.max(0,performance.now()-online.received)).toISOString(),zone).day} {localParts(new Date(Date.parse(online.utc_now)+Math.max(0,performance.now()-online.received)).toISOString(),zone).clock}</p>}{clockError && <p role="alert" className="evaluation-error">{clockError}</p>}{error&&<p role="alert" className="evaluation-error">{error}</p>}</section>;
+  return <section className="evaluation-controls" aria-label="Evaluation controls"><div className="evaluation-date-group"><h3 className="evaluation-caption">Observe trades at</h3><div className="evaluation-date-fields"><Label>Evaluation date<CalendarPicker value={day} onChange={setDay} min={minimum?.day} max={maximum?.day}/></Label><Label>Local time<Input aria-label="Evaluation local time" type="time" value={clock} onChange={e=>setClock(e.target.value)}/></Label></div></div><div className="evaluation-zone-group"><h3 className="evaluation-caption">Interpret local time in</h3><Label>Timezone · 38 options<Select label="Evaluation timezone" value={zone} onValueChange={next=>{const instant=zonedToUtcIso(day,clock,zone,run.decision_at);const converted=localParts(instant,next);setZone(next);setDay(converted.day);setClock(converted.clock);localStorage.setItem('evaluation-zone',next);}} options={ZONES.map(value=>({value,label:value.replaceAll('_',' ')}))}/></Label></div><Button disabled={busy||!clock||!bounds||!synchronized||outside} onClick={()=>void apply()}>{busy?'Evaluating…':'Apply evaluation'}</Button><p className="evaluation-note">Replay saved observations and funding. Choose a past time within this run.{minimum && maximum && <> Available: {minimum.day} {minimum.clock} through {maximum.day} {maximum.clock} ({zone}).</>}</p>{outside && <p role="alert" className="evaluation-error">Choose a time within this run’s available range. Future evaluation times are unavailable. Select a run covering your chosen date.</p>}{!online && !clockError && <p className="evaluation-note">Synchronizing date and time online…</p>}{online && <p className="evaluation-note">Online time ({zone}): {localParts(new Date(Date.parse(online.utc_now)+Math.max(0,performance.now()-online.received)).toISOString(),zone).day} {localParts(new Date(Date.parse(online.utc_now)+Math.max(0,performance.now()-online.received)).toISOString(),zone).clock}</p>}{clockError && <p role="alert" className="evaluation-error">{clockError}</p>}{error&&<p role="alert" className="evaluation-error">{error}</p>}</section>;
 }
 export function MonthlySchedule({runId}:{runId:string}) {
   const [trades,setTrades]=useState<{executed_at:string;deadline_at:string}[]>([]);

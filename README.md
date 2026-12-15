@@ -45,11 +45,11 @@ uv run --no-sync python -m t1fx.cli --artifacts ./research-artifacts start
 
 ## Your first experiment
 
-1. Open **Experiments**. New experiments calculate a recent historical training window from the current online UTC date. Choose Quick preparation for these defaults, or set explicit research dates, trade count and seed. Use **Use recent training dates** to refresh a saved draft. Optional dataset assumptions expand separately.
+1. Open **Experiments**. New experiments calculate a recent historical training window from the current online UTC date. Choose Quick preparation for these defaults, or set explicit research dates, trade count and seed. Use **Use recent training dates** to refresh a saved draft. Expand **Dataset assumptions** to switch between the standard T+2 FX lag and the **Near-deadline override (next joint day 15:00 NY)**, select `global-2026-2027` or `global-2026-2027-ccil` (CCIL INR 2026 only, rejecting 2027), or enable opt-in **Securities settlement (`inventory-v1`)** with shortages, partial fills and netting (default remains securities assumed available).
 2. Click **Prepare complete experiment** to generate data, train both models, compare funding policies and save results. If a dataset is selected, preparation uses it. **Create dataset** always uses the displayed generation settings.
 3. Watch **Preparation status** near the top. Jobs survive refreshes; failed stages can be retried using completed outputs. Worker availability appears in the top bar.
-4. For manual experiments, train models separately, choose a held-out scenario and compatible models, then set a **USD funding budget**. Expand timing assumptions when needed. Compare one budget or up to six budgets with identical inputs and timing draws.
-5. Open the resulting views, then download **experiment JSON** and **results CSV** from Review and export. Stage links at the top let you jump between sections.
+4. For manual experiments, select the **FX timing method** (`empirical-route-survival-v1`, `calibrated-route-timing-v1`, or `fitted-timing-dependence-v1` fit on training receipts and calibrated on calibration), train models separately, choose a held-out scenario and compatible models, then set a **USD funding budget**. Expand timing assumptions to choose manual stress strata (`0`, `0.5`, `1`) or the fitted bundle dependence weight. Compare one budget or up to six budgets with identical inputs and timing draws.
+5. Open the resulting views, then download **experiment JSON** and **results CSV** from Review and export. On **Trades**, the probability column and trade detail panel read **"Chance of missing the deadline with no extra reserve"** and hide zero-reserve scores on funded-policy runs so they are not read as post-funding risk. Stage links at the top let you jump between sections.
 
 | Page | Purpose |
 | --- | --- |
@@ -69,10 +69,10 @@ The evaluation calendar on Trades changes the observation time within a saved si
 
 An **experiment** links a dataset, trained models, an evaluation scenario, and funding-policy results. A **scenario** is one saved set of trades and events to replay. A **policy** is a rule for assigning extra cash. A **seed** makes randomized generation repeatable with the same configuration and inputs. A **held-out** scenario belongs to data reserved for evaluation rather than model fitting.
 
-- **Risk prediction:** estimated settlement failure probability under zero extra reserve. It does not directly drive the funding optimizer or represent post-funding risk.
-- **Timing forecast:** estimated chance that an FX receipt arrives after a deadline. Shared receipt delays are an explicit assumption.
-- **Funding plan:** recommended reserves under the selected budget. Its planning objective is distinct from actual replay cost.
-- **Replay outcome:** simulated settlement failures and costs after applying each policy. Identical outcomes are possible; inspect recorded evidence before attributing a cause.
+- **Risk prediction:** estimated settlement failure probability under zero extra reserve ("Chance of missing the deadline with no extra reserve"). It does not directly drive the funding optimizer or represent post-funding risk, and funded-policy rows on **Trades** hide this score.
+- **Timing forecast:** estimated chance that an FX receipt arrives after a deadline. Shared receipt delays are an explicit stress stratum (`0`, `0.5`, `1`) unless using an opt-in `fitted-timing-dependence-v1` bundle fit on training receipts and calibrated on calibration.
+- **Funding plan:** recommended reserves under the selected budget. Its planning objective is distinct from actual replay cost; policies are judged better only when the paired 95% replay-cost interval stays strictly above zero.
+- **Replay outcome:** simulated settlement failures and costs after applying each policy. Identical outcomes are possible; inspect recorded evidence before attributing a cause. Single-day runs remain isolated by default; use **Rolling multi-day treasury replay (opt-in)** in Experiments to inspect carried unpaid draws, cost accrual and bridge capacity across consecutive held-out days.
 
 Training uses chronological training, tuning, calibration and test partitions, with gaps for outcome maturity. Preprocessing uses training data only. Test metrics never select hyperparameters. SHAP explains raw model log-odds, not causal effects or calibrated probability changes.
 
@@ -101,19 +101,8 @@ The dataset list verifies file checksums and reads display metadata without deco
 
 ## Research studies and workspace tools
 
-Expand **Research study** in Experiments to select up to five datasets and run all
-held-out days over budgets, forecast seeds and shared-delay assumptions. Jobs save
-completed stages for retry. Optional feature-group ablations refit models using
-training/tuning/calibration partitions only. Study JSON includes paired funding
-confidence intervals; CSV retains exact per-policy outcomes. See the
-[research protocol](docs/research-studies.md) before interpreting those intervals.
-New studies explain whether timing shifts changed forecasts, cash shortfalls and
-reserve decisions. The [timing-sensitivity example](docs/timing-sensitivity-followup.md)
-includes verified results, negative cost findings and commands to reproduce them.
-The [operational and liquidity studies](docs/operational-stress-evidence.md) test
-changed synthetic conditions with frozen models. Researchers can also
-[evaluate externally supplied observations](docs/external-validation.md) through
-the CLI. The included example is synthetic; no bank-data validation is claimed.
+Expand **Research study** in Experiments to select up to five datasets, record a **pre-registered hypothesis** and budgets before running, select the FX timing method, and run all held-out days over budgets, forecast seeds and shared-delay strata. Jobs save completed stages for retry. Optional feature-group ablations refit models using training/tuning/calibration partitions only. Study tables display **Planning objective (USD)** alongside **Failures avoided**, **USD saved**, and **Replay cost verdict** (treating a policy as better only when `lower_95 > 0`), and flag cohorts with fewer than 10 independent episodes, fewer than 3 dataset seeds, mismatched dates, mixed stress assumptions, or missing hypotheses. Study JSON includes paired funding confidence intervals; CSV retains exact per-policy outcomes. See the [research protocol](docs/research-studies.md) before interpreting those intervals.
+New studies explain whether timing shifts changed forecasts, cash shortfalls and reserve decisions, including an explicit flat-run diagnostic when none changed. The [timing-sensitivity example](docs/timing-sensitivity-followup.md) includes verified results, negative cost findings and commands to reproduce them. The [operational and liquidity studies](docs/operational-stress-evidence.md) test changed synthetic conditions with frozen models. Researchers can also [evaluate externally supplied observations](docs/external-validation.md) directly from **Model health → External settlement validation** in the UI (or through the CLI). The included example is synthetic; until an operator-declared observed extract is scored, every accuracy claim remains synthetic.
 
 Use [workspace tools](docs/workspace.md) for verified backups, restore into a new
 directory, storage inventory and reference-aware artifact archiving. Existing

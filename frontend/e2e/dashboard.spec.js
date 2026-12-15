@@ -161,7 +161,7 @@ test('custom dropdowns support keyboard selection, disabled options and clearing
   await expect(page.getByRole('button', {name:'T-FX-GAP', exact:true})).toBeVisible();
   const sort = page.getByRole('combobox', {name:'Sort', exact:true});
   await sort.click();
-  await expect(page.getByRole('option', {name:'Fail probability', exact:true})).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('option', {name:'Chance of missing the deadline with no extra reserve', exact:true})).toHaveAttribute('aria-disabled', 'true');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).toHaveCount(0);
   await expect(sort).toBeFocused();
@@ -528,7 +528,8 @@ test('global tokens reach shadcn portals and tables support keyboard scrolling',
       probe.style.backgroundColor = 'var(--popover)'; document.body.append(probe);
       const expected = getComputedStyle(probe).backgroundColor; probe.remove();
       const bounds = el.getBoundingClientRect();
-      return style.backgroundColor === expected && bounds.left >= 0 && bounds.right <= innerWidth;
+      const opaque = !style.backgroundColor.startsWith('rgba(') || style.backgroundColor.endsWith(', 1)');
+      return style.backgroundColor === expected && opaque && bounds.left >= 0 && bounds.right <= innerWidth;
     })).toBe(true);
     await page.keyboard.press('Escape');
   }
@@ -628,20 +629,32 @@ test('changing trading days resolves a mature historical start without blocking 
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('trade rows load while model forecasts are pending',async({page})=>{
+test('trade rows load while model forecasts are pending and funded runs hide zero-reserve probabilities',async({page})=>{
   const runs=await (await page.request.get('/api/v1/runs')).json();
-  const baseline=runs.items.find(r=>r.scenario_id==='three-trades-v1');
+  const baseline=runs.items.find(r=>r.scenario_id==='three-trades-v1'&&r.policy_id==='fixed-0');
+  const funded=runs.items.find(r=>r.scenario_id==='three-trades-v1'&&r.policy_id!=='fixed-0');
   await page.route('**/api/v1/models?*',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:[{model_id:'model-test'}]})}));
   let release;
   const gate=new Promise(resolve=>{release=resolve;});
   let calls=0;
-  await page.route('**/model-predictions?*',async route=>{calls++;await gate;await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:[]})});});
+  await page.route('**/model-predictions?*',async route=>{calls++;await gate;await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:[{trade_id:'T-FX-GAP',p_fail_any:0.75,explanation:{interpretation:'Synthetic',top_three:[]}}]})});});
   try {
     await page.goto('/?tab=Trades&run='+baseline.run_id);
+    await expect(page.getByRole('columnheader',{name:'Chance of missing the deadline with no extra reserve',exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'T-FX-GAP',exact:true})).toBeVisible();
     await expect(page.getByRole('combobox',{name:'Sort',exact:true})).toContainText('Nearest deadline');
     await expect(page.getByText('Loading prediction…').first()).toBeVisible();
     expect(calls).toBe(1);
+    release();
+    await expect(page.getByText('75%').first()).toBeVisible();
+    await page.getByRole('button',{name:'T-FX-GAP',exact:true}).click();
+    await expect(page.getByRole('region',{name:'Trade detail'})).toContainText('Chance of missing the deadline with no extra reserve');
+    await page.goto('/?tab=Trades&run='+funded.run_id);
+    await expect(page.getByText('Zero-reserve failure probabilities are hidden')).toBeVisible();
+    await expect(page.getByText('Not modeled for funded plan').first()).toBeVisible();
+    await expect(page.getByText('75%')).toHaveCount(0);
+    await page.getByRole('button',{name:'T-FX-GAP',exact:true}).click();
+    await expect(page.getByRole('region',{name:'Trade detail'})).toContainText('Not shown on funded-policy rows');
   } finally {release();}
 });
 
@@ -825,6 +838,7 @@ test('research study trains models, survives refresh and exports paired evidence
   await page.getByLabel('Timing draws',{exact:true}).fill('5');
   await page.getByLabel('Forecast error (minutes)',{exact:true}).fill('-60,60');
   await page.getByLabel('Replay cost multipliers',{exact:true}).fill('1,2');
+  await page.getByLabel('Pre-registered hypothesis',{exact:true}).fill('Test hypothesis before outcomes');
   await page.getByRole('button',{name:'Run research study',exact:true}).click();
   await expect(section.getByRole('status')).toContainText('Study:');
   await page.reload();
@@ -838,8 +852,43 @@ test('research study trains models, survives refresh and exports paired evidence
   expect(report.uncertainty[0].synthetic_episodes).toBe(1);
   expect(report.uncertainty[0].cost_saved.lower_95).toBeNull();
   expect(report.timing_sensitivity.timing_tested_episodes).toBe(1);
+  await expect(page.getByRole('region',{name:'Study protocol'})).toContainText('Test hypothesis before outcomes');
   await expect(page.getByRole('region',{name:'Timing sensitivity'})).toContainText('episodes tested across timing shifts');
+  await expect(page.getByRole('columnheader',{name:'Planning objective (USD)',exact:true})).toBeVisible();
+  await expect(page.getByRole('columnheader',{name:'Replay cost verdict',exact:true})).toBeVisible();
+  await expect(section.locator('tbody')).toContainText('1 (Flag: < 10)');
   for(const message of report.timing_sensitivity.messages){
     await expect(page.getByRole('region',{name:'Timing sensitivity'})).toContainText(message);
   }
+});
+
+test('UI exposes dataset assumptions, fitted timing method, rolling treasury and external validation', async ({page}) => {
+  await page.goto('/?tab=Experiments');
+  await page.getByText('Dataset assumptions',{exact:true}).click();
+  await expect(page.getByRole('combobox',{name:'FX timing assumption',exact:true})).toBeVisible();
+  await expect(page.getByRole('combobox',{name:'Calendar bundle',exact:true})).toBeVisible();
+  await expect(page.getByRole('combobox',{name:'Securities settlement',exact:true})).toBeVisible();
+  await page.getByRole('combobox',{name:'Securities settlement',exact:true}).click();
+  await page.getByRole('option',{name:/Inventory, partial-fill & netting/}).click();
+  await expect(page.getByLabel('Security shortage rate',{exact:true})).toBeVisible();
+  const partialCheckbox=page.getByRole('checkbox',{name:'Allow partial fills',exact:true});
+  const partialLabel=page.locator('label.checkbox-label').filter({hasText:'Allow partial fills'});
+  await expect(partialCheckbox).toBeVisible();
+  await expect(page.getByLabel('Enable netting',{exact:true})).toBeVisible();
+  const [boxInput, boxLabel] = await Promise.all([partialCheckbox.boundingBox(), partialLabel.boundingBox()]);
+  expect(boxInput && boxLabel && boxLabel.height < 64 && Math.abs((boxInput.y + boxInput.height / 2) - (boxLabel.y + boxLabel.height / 2)) < 16).toBeTruthy();
+  await expect(page.getByRole('combobox',{name:'FX timing method',exact:true})).toBeVisible();
+  await page.getByText('Rolling multi-day treasury replay (opt-in)',{exact:true}).click();
+  await page.getByRole('button',{name:'Model health',exact:true}).click();
+  await page.getByText('External settlement validation (observed or example JSON)',{exact:true}).click();
+  await expect(page.getByRole('button',{name:'Evaluate external observations',exact:true})).toBeVisible();
+});
+
+test('switching evaluation timezone converts local time without bogus range error', async ({page}) => {
+  await page.goto('/?tab=Trades');
+  await page.getByRole('combobox',{name:'Evaluation timezone',exact:true}).click();
+  await page.getByRole('option',{name:'Asia/Kolkata',exact:true}).click();
+  await expect(page.getByText('Online time (Asia/Kolkata)')).toBeVisible();
+  await expect(page.getByText(/Choose a time within this run/)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Apply evaluation',exact:true})).toBeEnabled();
 });

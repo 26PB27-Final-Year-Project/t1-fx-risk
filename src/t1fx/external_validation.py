@@ -11,7 +11,7 @@ from typing import Literal
 import numpy as np
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from t1fx.domain import Snapshot, Trade
+from t1fx.domain import Currency, PositiveMinor, Snapshot, Trade
 from t1fx.features import matrix, snapshot_weights, transform
 from t1fx.model_metrics import clustered_intervals, evaluate
 from t1fx.models import RiskModel
@@ -29,10 +29,22 @@ class Observation(BaseModel):
     pool_usable_minor: int = Field(strict=True)
 
 
+class ObservedFXReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    fx_leg_id: str = Field(min_length=1)
+    sell_currency: Currency
+    buy_currency: Currency
+    buy_amount_minor: PositiveMinor
+    expected_credit_at: AwareDatetime
+    credited_at: AwareDatetime | None = None
+    known_at: AwareDatetime | None = None
+
+
 class ObservedTrade(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     trade: Trade
     observations: list[Observation] = Field(min_length=1, max_length=20)
+    fx_receipts: list[ObservedFXReceipt] = Field(default_factory=list, max_length=20)
     missed_contractual_deadline: StrictBool
     settled_at: AwareDatetime | None
     outcome_known_at: AwareDatetime
@@ -67,6 +79,17 @@ class ObservedTrade(BaseModel):
                     raise ValueError("Observed settlement is inconsistent with the known position")
             elif not observation.remaining_obligation_minor:
                 raise ValueError("An unsettled trade requires a remaining obligation")
+        for receipt in self.fx_receipts:
+            if receipt.sell_currency == receipt.buy_currency:
+                raise ValueError("FX receipt must exchange different currencies")
+            if receipt.known_at is not None and receipt.known_at > self.outcome_known_at:
+                raise ValueError("FX receipt observation must precede outcome maturity")
+            if (
+                receipt.credited_at is not None
+                and receipt.known_at is not None
+                and receipt.known_at < receipt.credited_at
+            ):
+                raise ValueError("FX receipt cannot be known before it was credited")
         return self
 
 
@@ -183,6 +206,11 @@ def evaluate_external(root: Path, model_id: str, payload: ExternalEvaluation, *,
         raise ValueError("Frozen model changed during evaluation")
     report = {
         "origin": payload.origin,
+        "accuracy_scope": (
+            "synthetic_example"
+            if payload.origin == "synthetic_example"
+            else "operator_declared_observed_unverified"
+        ),
         "source_description": payload.source_description,
         "independently_verified_source": False,
         "model_id": model_id,
@@ -196,6 +224,7 @@ def evaluate_external(root: Path, model_id: str, payload: ExternalEvaluation, *,
         "feature_shift": shifts,
         "trade_count": len(trades),
         "observations": len(rows),
+        "fx_receipt_records": sum(len(t.fx_receipts) for t in payload.trades),
         "limitations": [
             "Source and zero-extra-reserve policy are operator attestations, not independently verified.",
             "External counterparties use a separate namespace and the frozen model cold-start prior.",
@@ -228,6 +257,9 @@ def example_from_dataset(root: Path, dataset_id: str) -> ExternalEvaluation:
         return json.loads((directory / manifest["tables"][name]["json"]).read_text())
 
     outcomes = {r["trade_id"]: r for r in table("outcomes")}
+    credits = {
+        r["fx_leg_id"]: r for r in table("events") if r["event_type"] == "FX_CREDITED"
+    }
     observations = {}
     for row in table("snapshots"):
         if row["split"] == "test":
@@ -237,14 +269,33 @@ def example_from_dataset(root: Path, dataset_id: str) -> ExternalEvaluation:
     records = []
     for path in sorted((directory / "scenarios").glob("*.json")):
         scenario = json.loads(path.read_text())
+        legs_by_trade = {}
+        for leg in scenario.get("fx_legs", ()):
+            if leg.get("trade_id"):
+                legs_by_trade.setdefault(leg["trade_id"], []).append(leg)
         for trade in scenario["trades"]:
             if trade["trade_id"] not in observations:
                 continue
             outcome = outcomes[trade["trade_id"]]
+            receipts = []
+            for leg in legs_by_trade.get(trade["trade_id"], ()):
+                credit = credits.get(leg["fx_leg_id"])
+                receipts.append(
+                    {
+                        "fx_leg_id": leg["fx_leg_id"],
+                        "sell_currency": leg["sell_currency"],
+                        "buy_currency": leg["bucket"]["currency"],
+                        "buy_amount_minor": leg["buy_amount_minor"],
+                        "expected_credit_at": leg["expected_credit_at"],
+                        "credited_at": credit["event_time"] if credit else None,
+                        "known_at": credit["available_at"] if credit else None,
+                    }
+                )
             records.append(
                 {
                     "trade": trade,
                     "observations": observations[trade["trade_id"]],
+                    "fx_receipts": receipts,
                     **{
                         key: outcome[key]
                         for key in ("missed_contractual_deadline", "settled_at", "outcome_known_at")

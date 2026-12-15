@@ -10,6 +10,20 @@ from t1fx.jobs import JobStore, work_once
 from t1fx.workflow import WorkflowRequest, compatibility, export_record
 
 
+def test_near_deadline_workflow_preset_overrides_only_when_selected():
+    from datetime import date
+
+    from t1fx.workflow import generation_config
+
+    standard = generation_config(WorkflowRequest(kind="generate"), today=date(2026, 12, 15))
+    assert all(r.value_lag == 2 and r.classification == "assumption" for r in standard.fx_routes)
+    near = generation_config(
+        WorkflowRequest(kind="generate", fx_timing_preset="near-deadline"),
+        today=date(2026, 12, 15),
+    )
+    assert all(r.value_lag == 1 and r.classification == "scenario_override" for r in near.fx_routes)
+
+
 def test_typed_requests_reject_paths_and_invalid_budgets():
     for fields in (
         {"path": "/tmp/a"},
@@ -647,3 +661,79 @@ def test_study_submission_returns_422_on_validation_error(prepared):
     )
     assert too_many.status_code == 422
     assert "limit is 240" in too_many.json()["message"]
+
+
+def test_ui_endpoints_expose_fitted_dependence_rolling_treasury_and_external_validation(prepared):
+    root, out = prepared
+    client = TestClient(create_app(root))
+    jobs = JobStore(root)
+
+    # 1. Train fitted-timing-dependence-v1 via workflow API and compare using fitted weight (common_shock_weight=None).
+    train_res = client.post(
+        "/api/v1/workflow/jobs",
+        json={
+            "kind": "train-timing",
+            "dataset_id": out["dataset_id"],
+            "timing_method": "fitted-timing-dependence-v1",
+        },
+        headers={"Idempotency-Key": "ui-train-fitted"},
+    )
+    assert train_res.status_code == 202, train_res.text
+    assert work_once(root)
+    fitted_job = jobs.get(train_res.json()["job_id"])
+    assert fitted_job["status"] == "SUCCEEDED", fitted_job
+    fitted_timing_id = fitted_job["result"]["outputs"]["timing_model_id"]
+    catalog = client.get("/api/v1/workflow/catalog").json()
+    fitted_entry = next(
+        m for m in catalog["timing_models"] if m["model_id"] == fitted_timing_id
+    )
+    assert fitted_entry["method"] == "fitted-timing-dependence-v1"
+    assert fitted_entry["fitted_common_shock_weight"] is not None
+
+    scenario_id = catalog["datasets"][0]["scenarios"][0]["scenario_id"]
+    cmp_res = client.post(
+        "/api/v1/workflow/jobs",
+        json={
+            "kind": "compare",
+            "dataset_id": out["dataset_id"],
+            "scenario_id": scenario_id,
+            "timing_model_id": fitted_timing_id,
+            "common_shock_weight": None,
+        },
+        headers={"Idempotency-Key": "ui-compare-fitted"},
+    )
+    assert cmp_res.status_code == 202, cmp_res.text
+    assert work_once(root)
+    cmp_job = jobs.get(cmp_res.json()["job_id"])
+    assert cmp_job["status"] == "SUCCEEDED", cmp_job
+    run_id = cmp_job["result"]["outputs"]["comparison_0"]["runs"][-1]["run_id"]
+    assert client.get(f"/api/v1/runs/{run_id}").json()["common_shock_weight"] == fitted_entry[
+        "fitted_common_shock_weight"
+    ]
+
+    # 2. Rolling multi-day treasury replay endpoint.
+    rolling = client.post(
+        "/api/v1/workflow/rolling-treasury",
+        json={
+            "dataset_id": out["dataset_id"],
+            "bridge_capacity_usd": "30000",
+            "window1_draw_usd": "1000",
+        },
+    )
+    assert rolling.status_code == 200, rolling.text
+    windows = rolling.json()["windows"]
+    assert len(windows) >= 1 and all(w["conserved"] for w in windows)
+
+    # 3. External validation example + evaluate + list endpoints.
+    example = client.get(
+        "/api/v1/external-validations/example", params={"dataset_id": out["dataset_id"]}
+    )
+    assert example.status_code == 200, example.text
+    scored = client.post(
+        "/api/v1/external-validations",
+        json={"model_id": out["risk_model_id"], "evaluation": example.json()},
+    )
+    assert scored.status_code == 200, scored.text
+    assert scored.json()["report"]["accuracy_scope"] == "synthetic_example"
+    listed = client.get("/api/v1/external-validations").json()
+    assert any(item["validation_id"] == scored.json()["validation_id"] for item in listed["items"])

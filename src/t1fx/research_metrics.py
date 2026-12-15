@@ -25,14 +25,32 @@ def policy_uncertainty(rows, *, seed=42, repetitions=1000):
         groups[key][(row["dataset_id"], row["scenario_id"])].append(row)
     result = []
     for (currency, budget, policy, shock, bias, cost), episodes in sorted(groups.items()):
+        episode_rows = sorted(episodes.items())
         sample = np.asarray(
             [
                 [
                     np.mean([float(r[field]) for r in values])
                     for field in ("failures_avoided_vs_no_reserve", "cost_saved_vs_no_reserve")
                 ]
-                for _, values in sorted(episodes.items())
+                for _, values in episode_rows
             ]
+        )
+        has_planning = all(
+            r.get("planning_objective") is not None
+            for _, values in episode_rows
+            for r in values
+        )
+        planning_mean = (
+            float(
+                np.mean(
+                    [
+                        np.mean([float(r["planning_objective"]) for r in values])
+                        for _, values in episode_rows
+                    ]
+                )
+            )
+            if has_planning
+            else None
         )
         count = len(sample)
         item = {
@@ -48,6 +66,7 @@ def policy_uncertainty(rows, *, seed=42, repetitions=1000):
             else ("FEW_EPISODES" if count < 10 else "OK"),
             "bootstrap_seed": seed,
             "repetitions": repetitions if count >= 2 else 0,
+            "planning_objective": {"mean": planning_mean},
         }
         rng = np.random.default_rng(seed)
         means = (
@@ -67,5 +86,20 @@ def policy_uncertainty(rows, *, seed=42, repetitions=1000):
                 if means is not None
                 else None,
             }
+        lower_cost = item["cost_saved"]["lower_95"]
+        mean_cost = item["cost_saved"]["mean"]
+        item["beats_no_reserve_on_replay_cost"] = bool(
+            policy != "fixed-0" and lower_cost is not None and lower_cost > 0
+        )
+        if policy == "fixed-0":
+            item["replay_cost_verdict"] = "REFERENCE_BASELINE"
+        elif lower_cost is None:
+            item["replay_cost_verdict"] = "INSUFFICIENT_EPISODES"
+        elif lower_cost > 0:
+            item["replay_cost_verdict"] = "BETTER_ON_REPLAY_COST"
+        elif mean_cost < 0:
+            item["replay_cost_verdict"] = "NEGATIVE_ON_REPLAY_COST"
+        else:
+            item["replay_cost_verdict"] = "INTERVAL_CROSSES_ZERO"
         result.append(item)
     return result

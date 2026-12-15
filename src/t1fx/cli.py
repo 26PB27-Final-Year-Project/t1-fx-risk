@@ -62,7 +62,15 @@ def main(argv=None):
         "train-timing", help="Freeze training-only empirical FX timing forecasts"
     )
     timing.add_argument("--dataset", required=True)
-    timing.add_argument("--method", choices=("empirical-route-survival-v1", "calibrated-route-timing-v1"), default="empirical-route-survival-v1")
+    timing.add_argument(
+        "--method",
+        choices=(
+            "empirical-route-survival-v1",
+            "calibrated-route-timing-v1",
+            "fitted-timing-dependence-v1",
+        ),
+        default="empirical-route-survival-v1",
+    )
     timing_validate = sub.add_parser(
         "validate-timing", help="Verify a timing model and report test metrics"
     )

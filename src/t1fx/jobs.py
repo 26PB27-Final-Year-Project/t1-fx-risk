@@ -42,7 +42,7 @@ class RecomputeRequest(BaseModel):
     timing_model_id: str | None = Field(default=None, pattern=r"^timing-[0-9a-f]{20}$")
     scenario_seed: Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)] = 42
     scenario_count: Annotated[int, Field(strict=True, ge=1, le=500)] = 200
-    common_shock_weight: float = Field(default=0.5, ge=0, le=1)
+    common_shock_weight: float | None = Field(default=0.5, ge=0, le=1)
 
     @field_validator("liquidity_limit")
     @classmethod

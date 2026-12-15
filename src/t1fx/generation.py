@@ -23,6 +23,7 @@ from t1fx.domain import (
     FundingSource,
     FXLeg,
     OpeningCash,
+    OpeningSecurity,
     Scenario,
     SettlementWindow,
     Trade,
@@ -102,6 +103,11 @@ class GenerationConfig(Contract):
     notional_median_minor: int = Field(default=1_000_000, ge=100, le=1_000_000_000)
     notional_log_sigma: float = Field(default=0.8, gt=0, le=3)
     observation_delay_minutes: int = Field(default=15, ge=0, le=180)
+    securities_mode: Literal["assumed-available", "inventory-v1"] = "assumed-available"
+    security_shortage_rate: float = Field(default=0.0, ge=0, le=1)
+    partial_fill_allowed: bool = False
+    netting_enabled: bool = False
+    security_sell_rate: float = Field(default=0.0, ge=0, le=1)
     costs: CostProfile = CostProfile()
 
     @model_validator(mode="after")
@@ -214,6 +220,7 @@ def generate_day(
         for i in range(config.pool_count)
     ]
     cash = {pool: 0 for pool in pools}
+    opening_securities_map: dict[tuple[str, str], int] = {}
     trades, events, legs, injections = [], [], [], []
     counterparties = []
     for index in range(config.counterparty_count):
@@ -240,11 +247,33 @@ def generate_day(
         )
         arrival_seconds = int(rng.beta(2, 2) * (close - start).total_seconds())
         executed = start + timedelta(seconds=arrival_seconds)
+        security_id = f"EQ-{int(rng.integers(200)):04}"
+        side = (
+            "SELL"
+            if config.securities_mode == "inventory-v1"
+            and random_stream(config.seed, day, index, "security_side").random()
+            < config.security_sell_rate
+            else "BUY"
+        )
+        security_quantity = 100
+        if config.securities_mode == "inventory-v1":
+            delivery_book = bucket.cash_pool_id if side == "SELL" else "DELIVERY"
+            short = (
+                random_stream(config.seed, day, index, "security_shortage").random()
+                < config.security_shortage_rate
+            )
+            add_qty = (
+                (security_quantity // 2 if config.partial_fill_allowed else 0)
+                if short
+                else security_quantity
+            )
+            key = (delivery_book, security_id)
+            opening_securities_map[key] = opening_securities_map.get(key, 0) + add_qty
         trade = Trade(
             trade_id=trade_id,
             scenario_id=scenario_id,
             counterparty_id=cp["counterparty_id"],
-            security_id=f"EQ-{int(rng.integers(200)):04}",
+            security_id=security_id,
             market_profile_id=market.profile_id,
             bucket=bucket,
             settlement_amount_minor=amount,
@@ -253,6 +282,8 @@ def generate_day(
             affirmation_cutoff_at=market.cutoff_at(day, "affirmation"),
             settlement_open_at=settlement_open,
             contractual_deadline_at=deadline,
+            side=side,
+            security_quantity=security_quantity,
         )
         trades.append(trade)
         flags = {
@@ -428,7 +459,18 @@ def generate_day(
         ),
         costs=config.costs,
         settlement_windows=tuple(windows),
-        assumption="Synthetic cash equities with configured settlement currency, dated reference FX prices, explicit calendar/route assumptions, securities available, fixed-0 reference policy.",
+        securities_mode=config.securities_mode,
+        opening_securities=tuple(
+            OpeningSecurity(book_id=book_id, security_id=sec_id, quantity=qty)
+            for (book_id, sec_id), qty in sorted(opening_securities_map.items())
+        ),
+        partial_fill_allowed=config.partial_fill_allowed,
+        netting_enabled=config.netting_enabled,
+        assumption=(
+            "Synthetic cash equities with configured settlement currency, dated reference FX prices, explicit calendar/route assumptions, securities inventory/partial-fill/netting mechanisms, fixed-0 reference policy."
+            if config.securities_mode == "inventory-v1"
+            else "Synthetic cash equities with configured settlement currency, dated reference FX prices, explicit calendar/route assumptions, securities available, fixed-0 reference policy."
+        ),
     )
     return GeneratedDay(scenario, split, tuple(injections), tuple(counterparties))
 

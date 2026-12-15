@@ -232,3 +232,57 @@ def test_rolling_treasury_opens_next_day_with_prior_closing_cash():
     scenario = three_trade_scenario()
     days = simulate_rolling((scenario, scenario))
     assert days[1].opening_minor == days[0].closing_minor
+
+
+def test_rolling_treasury_two_windows_conserves_cash_unpaid_draw_cost_and_capacity():
+    from t1fx.treasury import simulate_rolling
+
+    base = three_trade_scenario()
+    bucket = base.trades[2].bucket
+    # Window 1: FX receipt missing, so the 3,000,000 bridge draw cannot be repaid at window 1 end.
+    day1 = replace_events(
+        base, [e for e in base.events if e.event_type != EventType.FX_CREDITED]
+    )
+    # Window 2: 3 days later, FX credit (3,000,000) arrives while a smaller 1,000,000 trade settles, leaving 2,000,000 free cash to partially repay day 1's 3,000,000 draw.
+    shift = timedelta(days=3)
+    day2_dict = base.model_dump(mode="json")
+    day2_dict["scenario_id"] = "three-trades-day2"
+    for k in ("starts_at", "decision_at", "ends_at"):
+        day2_dict[k] = (instant(day2_dict[k]) + shift).isoformat()
+    for t in day2_dict["trades"]:
+        t["scenario_id"] = "three-trades-day2"
+        if t["trade_id"] == "T-FX-GAP":
+            t["settlement_amount_minor"] = 1_000_000
+        for k in ("executed_at", "available_at", "affirmation_cutoff_at", "settlement_open_at", "contractual_deadline_at"):
+            t[k] = (instant(t[k]) + shift).isoformat()
+    for leg in day2_dict["fx_legs"]:
+        for k in ("booked_at", "available_at", "expected_credit_at"):
+            leg[k] = (instant(leg[k]) + shift).isoformat()
+    for ev in day2_dict["events"]:
+        ev["event_time"] = (instant(ev["event_time"]) + shift).isoformat()
+        ev["available_at"] = (instant(ev["available_at"]) + shift).isoformat()
+    day2 = Scenario.model_validate(day2_dict)
+
+    cap = {bucket: 3_000_000}
+    # A second draw on window 2 must fail because window 1's unpaid draw still consumes capacity.
+    with pytest.raises(ValueError, match="Bridge capacity exceeded"):
+        simulate_rolling(
+            (day1, day2),
+            funding_by_scenario=({bucket: 3_000_000}, {bucket: 1}),
+            bridge_capacity=cap,
+        )
+
+    # With no new draw on window 2, window 1's unpaid draw carries over, accrues cost, and repays 2,000,000 from real FX cash.
+    days = simulate_rolling(
+        (day1, day2),
+        funding_by_scenario=({bucket: 3_000_000}, {}),
+        bridge_capacity=cap,
+    )
+    assert days[0].bridge_outstanding_minor[bucket.key] == 3_000_000
+    assert days[0].closing_minor[bucket.key] == 0  # Window boundary did not invent repayment cash.
+    assert days[1].result.ledger.initial_bridge_outstanding[bucket] == 3_000_000
+    assert days[1].result.bridge_costs[bucket] > 0  # Carried draw still accrued cost in window 2.
+    assert days[1].bridge_outstanding_minor[bucket.key] == 1_000_000  # 3M FX - 1M trade = 2M repaid; 1M remains unpaid.
+    assert days[1].closing_minor[bucket.key] == 0
+    days[0].result.ledger.assert_conserved()
+    days[1].result.ledger.assert_conserved()

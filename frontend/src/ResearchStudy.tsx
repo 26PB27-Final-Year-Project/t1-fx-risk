@@ -11,18 +11,39 @@ type Dataset = { dataset_id: string; name: string };
 
 function TimingSensitivity({ report }: { report: any }) {
   if (!report) return null;
+  const isFlat =
+    report.timing_tested_episodes > 0 &&
+    (report.changed_forecasts_episodes ?? 0) === 0 &&
+    report.changed_requirements_episodes === 0 &&
+    report.changed_allocations_episodes === 0;
   return (
     <section aria-label="Timing sensitivity">
       <h3>Timing sensitivity</h3>
       <p>
-        {report.timing_tested_episodes} episodes tested across timing shifts · {report.changed_requirements_episodes}{' '}
-        with changed cash shortfalls · {report.changed_allocations_episodes} with changed reserves
+        {report.timing_tested_episodes} episodes tested across timing shifts ·{' '}
+        {report.changed_forecasts_episodes ?? 0} with changed forecasts ·{' '}
+        {report.changed_requirements_episodes} with changed cash shortfalls ·{' '}
+        {report.changed_allocations_episodes} with changed reserves
       </p>
+      {isFlat && (
+        <p>
+          Diagnostic: forecasts, requirements, and allocations did not change across timing shifts.
+        </p>
+      )}
       {report.messages.map((message: string) => (
         <p key={message}>{message}</p>
       ))}
     </section>
   );
+}
+
+function replayVerdict(row: any): string {
+  if (row.policy_id === 'fixed-0') return 'Reference baseline';
+  const lower = row.cost_saved?.lower_95;
+  if (lower == null) return 'Weak (< 2 episodes)';
+  if (lower > 0) return 'Better (95% CI > 0)';
+  if (row.cost_saved.mean < 0) return 'Negative / not better';
+  return 'Not better (CI crosses 0)';
 }
 
 export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Dataset[]; catalogReady?: boolean }) {
@@ -47,21 +68,23 @@ export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Da
       </p>
       <fieldset>
         <legend>Datasets (up to five)</legend>
-        {datasets.map(d => {
-          const checked = draft.datasets.includes(d.dataset_id);
-          return (
-            <Label key={d.dataset_id} title={d.dataset_id}>
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={locked || (!checked && draft.datasets.length >= 5)}
-                onChange={() => {}}
-                onClick={e => toggleDataset(d.dataset_id, e.currentTarget.checked)}
-              />
-              {d.name} · {d.dataset_id.slice(-6)}
-            </Label>
-          );
-        })}
+        <div className="checkbox-group">
+          {datasets.map(d => {
+            const checked = draft.datasets.includes(d.dataset_id);
+            return (
+              <Label key={d.dataset_id} className="checkbox-label" title={d.dataset_id}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={locked || (!checked && draft.datasets.length >= 5)}
+                  onChange={() => {}}
+                  onClick={e => toggleDataset(d.dataset_id, e.currentTarget.checked)}
+                />
+                <span>{d.name} · {d.dataset_id.slice(-6)}</span>
+              </Label>
+            );
+          })}
+        </div>
       </fieldset>
       <div className="experiment-fields">
         {(
@@ -86,13 +109,37 @@ export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Da
         ))}
       </div>
       <Label>
+        FX timing method
+        <Select
+          label="Study FX timing method"
+          disabled={locked}
+          value={draft.timingMethod}
+          onValueChange={value => setDraft(old => ({ ...old, timingMethod: value }))}
+          options={[
+            { value: 'empirical-route-survival-v1', label: 'Empirical route survival (default)' },
+            { value: 'calibrated-route-timing-v1', label: 'Calibrated route timing' },
+            { value: 'fitted-timing-dependence-v1', label: 'Fitted timing dependence (train + calibration)' },
+          ]}
+        />
+      </Label>
+      <Label>
+        Pre-registered hypothesis (write with budgets before running)
+        <Input
+          aria-label="Pre-registered hypothesis"
+          disabled={locked}
+          placeholder="State expected replay-cost and failure effect before looking at test outcomes"
+          value={draft.hypothesis}
+          onChange={e => setDraft(old => ({ ...old, hypothesis: e.target.value }))}
+        />
+      </Label>
+      <Label className="checkbox-label">
         <input
           type="checkbox"
           checked={draft.ablations}
           disabled={locked}
           onChange={e => setDraft(old => ({ ...old, ablations: e.target.checked }))}
         />
-        Include feature-group ablations (four additional fits per dataset)
+        <span>Include feature-group ablations (four additional fits per dataset)</span>
       </Label>
       <div className="experiment-actions">
         <Button disabled={!catalogReady || locked || !draft.datasets.length} onClick={() => void study.submit()}>
@@ -167,6 +214,27 @@ export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Da
       )}
       {study.record && (
         <>
+          <section aria-label="Study protocol">
+            <h3>Study protocol and pre-registration</h3>
+            <p>
+              Pre-registered budgets (USD):{' '}
+              {(study.record.configuration?.budgets || []).join(', ') || 'None'}
+              {study.record.configuration?.hypothesis
+                ? ` · Hypothesis: ${study.record.configuration.hypothesis}`
+                : ' · No pre-registered hypothesis recorded'}
+            </p>
+            {(study.record.protocol_checks?.flags?.length > 0 ||
+              study.record.uncertainty.some((r: any) => r.synthetic_episodes < 10)) && (
+              <ul aria-label="Protocol flags">
+                {(study.record.protocol_checks?.flags?.length
+                  ? study.record.protocol_checks.flags
+                  : ['Flag: fewer than 10 independent episodes; intervals provide weak evidence.']
+                ).map((flag: string) => (
+                  <li key={flag}>{flag}</li>
+                ))}
+              </ul>
+            )}
+          </section>
           <TimingSensitivity report={study.record.timing_sensitivity} />
           <div className="export-downloads">
             <Button asChild>
@@ -181,8 +249,10 @@ export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Da
             </Button>
           </div>
           <p>
-            Positive differences mean fewer missed deadlines or lower replay cost than no reserve. Intervals apply to
-            synthetic episodes only; fewer than ten episodes are weak evidence.
+            Judge policies on replay cost, not on the LP planning score. A policy is treated as better only when the
+            paired 95% interval on USD saved stays strictly above zero. Positive differences mean fewer missed
+            deadlines or lower replay cost than no reserve. Intervals apply to synthetic episodes only; fewer than ten
+            episodes are flagged as weak evidence.
           </p>
           <div className="table-wrap">
             <Table>
@@ -194,8 +264,10 @@ export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Da
                     'Shared delays',
                     'Forecast error / cost multiplier',
                     'Episodes',
+                    'Planning objective (USD)',
                     'Failures avoided (95% interval)',
                     'USD saved (95% interval)',
+                    'Replay cost verdict',
                   ].map(h => (
                     <TableHead key={h}>{h}</TableHead>
                   ))}
@@ -210,12 +282,17 @@ export function ResearchStudy({ datasets, catalogReady = false }: { datasets: Da
                     <TableCell>
                       {r.timing_bias_minutes ?? 0} min / {r.cost_multiplier ?? 1}×
                     </TableCell>
-                    <TableCell>{r.synthetic_episodes}</TableCell>
+                    <TableCell>
+                      {r.synthetic_episodes}
+                      {r.synthetic_episodes < 10 ? ' (Flag: < 10)' : ''}
+                    </TableCell>
+                    <TableCell>{number(r.planning_objective?.mean ?? null)}</TableCell>
                     {['failures_avoided', 'cost_saved'].map(k => (
                       <TableCell key={k}>
                         {number(r[k].mean)} ({number(r[k].lower_95)} to {number(r[k].upper_95)})
                       </TableCell>
                     ))}
+                    <TableCell>{replayVerdict(r)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

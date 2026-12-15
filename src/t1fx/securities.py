@@ -11,13 +11,16 @@ class SecurityPosition:
 
 
 class SecurityLedger:
-    """Long/short inventory with idempotent delivery reservations."""
+    """Long/short inventory with idempotent delivery reservations and receipts."""
 
     def __init__(self, opening: tuple[SecurityPosition, ...] = ()):
-        self.positions = {(row.book_id, row.security_id): row.quantity for row in opening}
-        if len(self.positions) != len(opening):
+        self.opening = {(row.book_id, row.security_id): row.quantity for row in opening}
+        if len(self.opening) != len(opening):
             raise ValueError("Duplicate opening security position")
+        self.positions = dict(self.opening)
         self.reservations: dict[str, tuple[tuple[str, str], int]] = {}
+        self._delivered: dict[str, tuple[tuple[str, str], int]] = {}
+        self._received: dict[str, tuple[tuple[str, str], int]] = {}
 
     def available(self, book_id: str, security_id: str) -> int:
         key = (book_id, security_id)
@@ -40,5 +43,32 @@ class SecurityLedger:
         return True
 
     def settle_delivery(self, reservation_id: str):
+        if reservation_id in self._delivered:
+            return False
         key, quantity = self.reservations.pop(reservation_id)
         self.positions[key] = self.positions.get(key, 0) - quantity
+        self._delivered[reservation_id] = (key, quantity)
+        return True
+
+    def receive_delivery(self, receipt_id: str, book_id: str, security_id: str, quantity: int) -> bool:
+        if type(quantity) is not int or quantity <= 0:
+            raise ValueError("Security quantity must be a positive integer")
+        terms = ((book_id, security_id), quantity)
+        if receipt_id in self._received:
+            if self._received[receipt_id] != terms:
+                raise ValueError("Receipt ID reused with different security terms")
+            return False
+        key = (book_id, security_id)
+        self.positions[key] = self.positions.get(key, 0) + quantity
+        self._received[receipt_id] = terms
+        return True
+
+    def assert_conserved(self) -> None:
+        expected = dict(self.opening)
+        for key, qty in self._delivered.values():
+            expected[key] = expected.get(key, 0) - qty
+        for key, qty in self._received.values():
+            expected[key] = expected.get(key, 0) + qty
+        for key in set(self.opening) | set(self.positions) | set(expected):
+            if expected.get(key, 0) != self.positions.get(key, 0) or self.available(*key) < 0:
+                raise AssertionError(f"Security invariant failed for {key[0]}:{key[1]}")

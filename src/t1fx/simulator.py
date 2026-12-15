@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from t1fx.domain import Bucket, Event, EventType, OpeningCash, Outcome, Posting, Scenario, whole
 from t1fx.ledger import Ledger
+from t1fx.securities import SecurityLedger, SecurityPosition
 
 
 @dataclass
@@ -31,6 +32,8 @@ class SimulationResult:
     bridge_outstanding_minor: dict[Bucket, int] = field(default_factory=dict)
     fx_source_ledger: Ledger | None = None
     fx_claims_minor: dict[str, int] = field(default_factory=dict)
+    security_ledger: SecurityLedger | None = None
+    remaining_obligations_minor: dict[str, int] = field(default_factory=dict)
 
 
 def simulate(
@@ -38,6 +41,8 @@ def simulate(
     *,
     until: datetime | None = None,
     funding: dict[Bucket, int] | None = None,
+    initial_bridge_outstanding: dict[Bucket, int] | None = None,
+    bridge_capacity: dict[Bucket, int] | None = None,
 ) -> SimulationResult:
     end = until or scenario.ends_at
     if end.tzinfo is None or not scenario.starts_at <= end <= scenario.ends_at:
@@ -45,7 +50,21 @@ def simulate(
     funding = funding or {}
     if any(type(amount) is not int or amount < 0 for amount in funding.values()):
         raise ValueError("Funding must be nonnegative integer minor units")
-    ledger = Ledger(scenario.opening_cash)
+    ledger = Ledger(
+        scenario.opening_cash,
+        initial_bridge_outstanding=initial_bridge_outstanding,
+        bridge_capacity=bridge_capacity,
+    )
+    security_ledger = (
+        SecurityLedger(
+            tuple(
+                SecurityPosition(row.book_id, row.security_id, row.quantity)
+                for row in scenario.opening_securities
+            )
+        )
+        if scenario.securities_mode == "inventory-v1"
+        else None
+    )
     source_buckets = {
         s.source_id: Bucket(cash_pool_id="FXSOURCE:" + s.source_id, currency=s.currency)
         for s in scenario.funding_sources
@@ -109,30 +128,44 @@ def simulate(
         for bucket, rows in by_bucket.items():
             if any(trade.market_profile_id == window.market_profile_id for trade in rows):
                 attempt(window.opens_at, bucket)
-    if funding:
+    if funding or initial_bridge_outstanding:
         push(scenario.decision_at, 1, "fund", None)
     push(end, 4, "end", None)
-    outstanding: dict[Bucket, int] = {}
     bridge_costs: dict[Bucket, Decimal] = {}
     fx_claims: dict[str, int] = {}
     last_at = scenario.starts_at
+    remaining_cash = {trade.trade_id: trade.settlement_amount_minor for trade in scenario.trades}
+    remaining_qty = {trade.trade_id: trade.security_quantity for trade in scenario.trades}
+    fill_count = {trade.trade_id: 0 for trade in scenario.trades}
+    if scenario.securities_mode == "inventory-v1" and scenario.netting_enabled:
+        groups: dict[tuple[Bucket, str], list] = {}
+        for trade in sorted(
+            scenario.trades,
+            key=lambda t: (t.contractual_deadline_at, t.executed_at, t.trade_id),
+        ):
+            groups.setdefault((trade.bucket, trade.security_id), []).append(trade)
+        for group in groups.values():
+            buys = [t for t in group if t.side == "BUY"]
+            sells = [t for t in group if t.side == "SELL"]
+            for buy in buys:
+                for sell in sells:
+                    offset = min(remaining_qty[buy.trade_id], remaining_qty[sell.trade_id])
+                    if offset <= 0:
+                        continue
+                    buy_cash_off = (
+                        remaining_cash[buy.trade_id] * offset // remaining_qty[buy.trade_id]
+                    )
+                    sell_cash_off = (
+                        remaining_cash[sell.trade_id] * offset // remaining_qty[sell.trade_id]
+                    )
+                    remaining_qty[buy.trade_id] -= offset
+                    remaining_qty[sell.trade_id] -= offset
+                    remaining_cash[buy.trade_id] -= buy_cash_off
+                    remaining_cash[sell.trade_id] -= sell_cash_off
 
     def repay(bucket: Bucket, at: datetime, *, buffer: int = 0):
         """Repay only free cash; reservations and exogenous receipts stay intact."""
-        amount = min(max(ledger.free(bucket) - buffer, 0), outstanding.get(bucket, 0))
-        if amount:
-            ledger.post(
-                Posting(
-                    posting_id=f"repay:{bucket.key}:{at.isoformat()}",
-                    bucket=bucket,
-                    amount_minor=-amount,
-                    effective_at=at,
-                    available_at=at,
-                    kind="BRIDGE_REPAYMENT",
-                    source_ref="policy",
-                )
-            )
-            outstanding[bucket] -= amount
+        ledger.repay_bridge(f"repay:{bucket.key}:{at.isoformat()}", bucket, at, buffer_minor=buffer)
 
     def emit(kind: EventType, trade_id: str, at: datetime, known_at: datetime | None = None):
         recorded.append(
@@ -145,14 +178,24 @@ def simulate(
             )
         )
 
+    def delivery_book(trade):
+        return trade.bucket.cash_pool_id if trade.side == "SELL" else "DELIVERY"
+
     def blockers(trade, state):
         reasons = []
         if state.instruction != "INSTRUCTED":
             reasons.append("INSTRUCTIONS_INCOMPLETE")
         if state.ssi != "VALID":
             reasons.append("SSI_INVALID_OR_UNKNOWN")
-        if ledger.free(trade.bucket) < trade.settlement_amount_minor:
+        if trade.side == "BUY" and ledger.free(trade.bucket) < remaining_cash[trade.trade_id]:
             reasons.append("INSUFFICIENT_FUNDING")
+        if (
+            security_ledger is not None
+            and remaining_qty[trade.trade_id] > 0
+            and security_ledger.available(delivery_book(trade), trade.security_id)
+            < remaining_qty[trade.trade_id]
+        ):
+            reasons.append("SECURITIES_UNAVAILABLE")
         return tuple(reasons)
 
     def route_open(trade, at):
@@ -167,7 +210,7 @@ def simulate(
         if at > end:
             break
         elapsed = Decimal(str((at - last_at).total_seconds())) / Decimal(86400)
-        for bucket, amount in outstanding.items():
+        for bucket, amount in ledger.bridge_outstanding.items():
             bridge_costs[bucket] = bridge_costs.get(bucket, Decimal(0)) + (
                 whole(amount, bucket.currency)
                 * scenario.costs.annual_bridge_rate
@@ -237,19 +280,10 @@ def simulate(
         elif kind == "fund":
             for bucket, amount in sorted(funding.items(), key=lambda item: item[0].key):
                 if amount:
-                    ledger.post(
-                        Posting(
-                            posting_id=f"bridge:{bucket.key}",
-                            bucket=bucket,
-                            amount_minor=amount,
-                            effective_at=at,
-                            available_at=at,
-                            kind="BRIDGE_DRAW",
-                            source_ref="policy",
-                        )
-                    )
-                    outstanding[bucket] = amount
+                    ledger.draw_bridge(f"bridge:{bucket.key}", bucket, amount, at)
                     attempt(at, bucket)
+            for bucket in sorted(ledger.bridge_outstanding, key=lambda b: b.key):
+                attempt(at, bucket)
         elif kind == "attempt":
             scheduled_attempts.discard((at, payload))
             for trade in by_bucket[payload]:
@@ -258,13 +292,82 @@ def simulate(
                     state.settled_at
                     or at < trade.settlement_open_at
                     or not route_open(trade, at)
-                    or blockers(trade, state)
                 ):
                     continue
-                ledger.reserve(trade.trade_id, trade.bucket, trade.settlement_amount_minor)
-                ledger.settle(trade.trade_id, at)
-                state.settled_at = at
-                emit(EventType.SETTLED, trade.trade_id, at)
+                if security_ledger is None:
+                    if blockers(trade, state):
+                        continue
+                    ledger.reserve(trade.trade_id, trade.bucket, trade.settlement_amount_minor)
+                    ledger.settle(trade.trade_id, at)
+                    remaining_cash[trade.trade_id] = 0
+                    remaining_qty[trade.trade_id] = 0
+                    state.settled_at = at
+                    emit(EventType.SETTLED, trade.trade_id, at)
+                else:
+                    if state.instruction != "INSTRUCTED" or state.ssi != "VALID":
+                        continue
+                    tid = trade.trade_id
+                    rem_qty = remaining_qty[tid]
+                    rem_cash = remaining_cash[tid]
+                    book = delivery_book(trade)
+                    avail_sec = security_ledger.available(book, trade.security_id)
+                    avail_cash = ledger.free(trade.bucket)
+                    if scenario.partial_fill_allowed:
+                        if rem_qty == 0:
+                            fill_qty = 0
+                            fill_cash = rem_cash if (trade.side == "SELL" or avail_cash >= rem_cash) else 0
+                            if rem_cash > 0 and fill_cash == 0:
+                                continue
+                        else:
+                            if trade.side == "BUY":
+                                max_by_cash = (
+                                    (avail_cash * rem_qty) // rem_cash if rem_cash > 0 else rem_qty
+                                )
+                                fill_qty = min(rem_qty, avail_sec, max_by_cash)
+                            else:
+                                fill_qty = min(rem_qty, avail_sec)
+                            if fill_qty <= 0:
+                                continue
+                            fill_cash = rem_cash if fill_qty == rem_qty else (rem_cash * fill_qty) // rem_qty
+                            if trade.side == "BUY" and fill_cash > avail_cash:
+                                continue
+                    else:
+                        if blockers(trade, state):
+                            continue
+                        fill_qty = rem_qty
+                        fill_cash = rem_cash
+                    fill_count[tid] += 1
+                    suffix = f":f{fill_count[tid]}" if fill_qty < rem_qty or fill_count[tid] > 1 else ""
+                    if fill_qty > 0:
+                        res_id = f"sec:{tid}{suffix}"
+                        security_ledger.reserve_delivery(res_id, book, trade.security_id, fill_qty)
+                        security_ledger.settle_delivery(res_id)
+                        recipient = trade.bucket.cash_pool_id if trade.side == "BUY" else "DELIVERY"
+                        security_ledger.receive_delivery(res_id, recipient, trade.security_id, fill_qty)
+                    if fill_cash > 0:
+                        if trade.side == "BUY":
+                            cash_res = f"{tid}{suffix}"
+                            ledger.reserve(cash_res, trade.bucket, fill_cash)
+                            ledger.settle(cash_res, at)
+                        else:
+                            ledger.post(
+                                Posting(
+                                    posting_id=f"proceeds:{tid}{suffix}",
+                                    bucket=trade.bucket,
+                                    amount_minor=fill_cash,
+                                    effective_at=at,
+                                    available_at=at,
+                                    kind="SALE_PROCEEDS",
+                                    source_ref=tid,
+                                )
+                            )
+                    remaining_qty[tid] -= fill_qty
+                    remaining_cash[tid] -= fill_cash
+                    if remaining_qty[tid] == 0 and remaining_cash[tid] == 0:
+                        state.settled_at = at
+                        emit(EventType.SETTLED, tid, at)
+                    else:
+                        continue
                 if scenario.bridge_repayment_policy == "on-settlement-v1":
                     repay(trade.bucket, at)
                 elif scenario.bridge_repayment_policy == "above-buffer-v1":
@@ -276,11 +379,13 @@ def simulate(
                 state.reasons = blockers(trades[payload], state)
                 emit(EventType.DEADLINE_FAILED, payload, at)
         elif kind == "end" and end == scenario.ends_at:
-            for bucket, _amount in outstanding.items():
+            for bucket in list(ledger.bridge_outstanding):
                 repay(bucket, at)
 
     ledger.assert_conserved()
     source_ledger.assert_conserved()
+    if security_ledger is not None:
+        security_ledger.assert_conserved()
 
     outcomes = []
     for trade in scenario.trades:
@@ -317,7 +422,9 @@ def simulate(
         states,
         outcomes,
         bridge_costs,
-        outstanding,
+        dict(ledger.bridge_outstanding),
         source_ledger,
         fx_claims,
+        security_ledger,
+        remaining_cash,
     )

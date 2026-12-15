@@ -72,6 +72,10 @@ def timing_sensitivity(root, rows):
             f"In {all_late} of {len(episodes)} episodes, every evaluated receipt forecast "
             "remained after its target deadline. These forecasts offer no cash before those deadlines."
         )
+    if compared and not changed["forecasts"] and not changed["requirements"] and not changed["allocations"]:
+        messages.append(
+            "Flat timing run: forecasts, requirements, and allocations did not change across timing shifts."
+        )
     if compared and not changed["requirements"]:
         messages.append(
             "The saved LP requirements were identical across timing shifts. "

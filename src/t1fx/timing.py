@@ -20,7 +20,8 @@ from t1fx.storage import ArtifactError, canonical_bytes, digest
 
 METHOD = "empirical-route-survival-v1"
 CALIBRATED_METHOD = "calibrated-route-timing-v1"
-METHODS = {METHOD, CALIBRATED_METHOD}
+FITTED_DEPENDENCE_METHOD = "fitted-timing-dependence-v1"
+METHODS = {METHOD, CALIBRATED_METHOD, FITTED_DEPENDENCE_METHOD}
 
 
 def timestamp(value):
@@ -35,6 +36,7 @@ class TimingModel(Contract):
     delays_seconds: dict[str, tuple[float | None, ...]]
     training_count: int = Field(gt=0)
     calibration_bins: tuple[tuple[float, float, float], ...] = ()
+    fitted_common_shock_weight: float | None = Field(default=None, ge=0, le=1)
 
     @model_validator(mode="after")
     def valid_support(self):
@@ -44,6 +46,8 @@ class TimingModel(Contract):
             or sum(map(len, self.delays_seconds.values())) != self.training_count
         ):
             raise ValueError("Timing training count must match nonempty route distributions")
+        if self.method == FITTED_DEPENDENCE_METHOD and self.fitted_common_shock_weight is None:
+            raise ValueError("Fitted timing dependence model requires fitted_common_shock_weight")
         return self
 
     def support(self, leg: FXLeg, as_of: datetime):
@@ -70,7 +74,7 @@ class TimingModel(Contract):
     def late_probability(self, leg: FXLeg, as_of: datetime, target: datetime) -> float:
         support = self.support(leg, as_of)
         raw = sum(value is None or value > target for value in support) / len(support)
-        if self.method != CALIBRATED_METHOD:
+        if self.method not in (CALIBRATED_METHOD, FITTED_DEPENDENCE_METHOD):
             return raw
         for lower, upper, observed in self.calibration_bins:
             if lower <= raw <= upper:
@@ -143,12 +147,14 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
     if method not in METHODS:
         raise ValueError("Unsupported timing model method")
     calibration_bins = ()
-    if method == CALIBRATED_METHOD:
+    fitted_weight = None
+    dependence_fit = None
+    if method in (CALIBRATED_METHOD, FITTED_DEPENDENCE_METHOD):
         calibration = [leg for leg in legs if leg["split"] == "calibration"]
         raw = []
         for row in calibration:
             leg = leg_from_row(row)
-            as_of, target = timestamp(row["available_at"]), timestamp(row["expected_credit_at"])
+            target = timestamp(row["expected_credit_at"])
             support = [d for d in delays.get(f"{leg.sell_currency}/{leg.bucket.currency}", ())]
             if not support:
                 continue
@@ -161,6 +167,78 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
                 for index in range(10)
                 if (group := [label for p, label in raw if min(int(p * 10), 9) == index])
             )
+    if method == FITTED_DEPENDENCE_METHOD:
+        route_late_prob = {
+            route: sum(d is None or d > 0 for d in route_delays) / len(route_delays)
+            for route, route_delays in delays.items()
+        }
+        train_by_scenario = {}
+        for leg in training:
+            route = f"{leg['sell_currency']}/{leg['currency']}"
+            credit = credits.get(leg["fx_leg_id"])
+            is_late = int(
+                credit is None
+                or timestamp(credit["available_at"]) > timestamp(leg["expected_credit_at"])
+            )
+            train_by_scenario.setdefault(leg["scenario_id"], []).append(
+                (is_late, route_late_prob[route])
+            )
+        cov_sum, max_cov_sum = 0.0, 0.0
+        for group in train_by_scenario.values():
+            for i in range(len(group)):
+                yi, pi = group[i]
+                for j in range(i + 1, len(group)):
+                    yj, pj = group[j]
+                    cov_sum += (yi - pi) * (yj - pj)
+                    max_cov_sum += min(pi, pj) - pi * pj
+        raw_weight = max(0.0, min(1.0, cov_sum / max_cov_sum)) if max_cov_sum > 0 else 0.5
+        cal_groups = {}
+        for row in [leg for leg in legs if leg["split"] == "calibration"]:
+            route = f"{row['sell_currency']}/{row['currency']}"
+            if route not in route_late_prob:
+                continue
+            credit = credits.get(row["fx_leg_id"])
+            is_late = int(
+                credit is None
+                or timestamp(credit["available_at"]) > timestamp(row["expected_credit_at"])
+            )
+            cal_groups.setdefault(
+                (row["scenario_id"], row["cash_pool_id"], row["currency"]), []
+            ).append((is_late, route_late_prob[route]))
+        multi_groups = [group for group in cal_groups.values() if len(group) >= 2]
+        candidates = sorted(
+            {0.0, 0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1.0, round(raw_weight, 4)}
+        )
+        if multi_groups:
+            def cal_score(weight):
+                total = 0.0
+                for group in multi_groups:
+                    y_joint = int(any(y for y, _ in group))
+                    p_shared = max(p for _, p in group)
+                    p_indep = 1.0
+                    for _, p in group:
+                        p_indep *= 1.0 - p
+                    p_indep = 1.0 - p_indep
+                    pred = weight * p_shared + (1.0 - weight) * p_indep
+                    total += (pred - y_joint) ** 2
+                return total / len(multi_groups)
+
+            fitted_weight = min(
+                candidates,
+                key=lambda w: (cal_score(w) + 1e-6 * (w - raw_weight) ** 2, w),
+            )
+            cal_brier = cal_score(fitted_weight)
+        else:
+            fitted_weight = round(raw_weight, 4)
+            cal_brier = None
+        dependence_fit = {
+            "method": "train_pair_covariance_calibrated_on_calibration",
+            "train_raw_weight": raw_weight,
+            "calibrated_weight": fitted_weight,
+            "calibration_groups": len(multi_groups),
+            "calibration_joint_brier": cal_brier,
+            "used_test_split": False,
+        }
     model = TimingModel(
         method=method,
         dataset_id=dataset_id,
@@ -168,6 +246,7 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
         delays_seconds=delays,
         training_count=len(training),
         calibration_bins=calibration_bins,
+        fitted_common_shock_weight=fitted_weight,
     )
     # Freeze before evaluating on the untouched chronological test partition.
     test_legs = {leg["fx_leg_id"]: leg for leg in legs if leg["split"] == "test"}
@@ -236,7 +315,16 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
         "unresolved_training_receipts": sum(
             delay is None for ds in delays.values() for delay in ds
         ),
-        "classification": "synthetic_calibrated_route_probability" if method == CALIBRATED_METHOD else "synthetic_empirical_fallback",
+        "classification": (
+            "synthetic_fitted_timing_dependence"
+            if method == FITTED_DEPENDENCE_METHOD
+            else (
+                "synthetic_calibrated_route_probability"
+                if method == CALIBRATED_METHOD
+                else "synthetic_empirical_fallback"
+            )
+        ),
+        "dependence_fit": dependence_fit,
         "predictions": predictions,
     }
     model_id = publish_model(root, model, metrics)
@@ -268,14 +356,23 @@ def leg_from_row(row):
 
 
 def forecast_arrivals(
-    model, legs, credited_ids, as_of, targets, seed=42, count=200, common_shock_weight=0.5
+    model, legs, credited_ids, as_of, targets, seed=42, count=200, common_shock_weight: float | None = 0.5
 ):
     """Mixture of shared and independent quantiles preserves each route marginal.
 
-    The common-shock weight is a declared stress assumption, not fitted correlation.
+    Explicit common_shock_weight values (such as 0, 0.5, 1) are declared stress strata.
+    Passing common_shock_weight=None uses the timing bundle's fitted dependence weight.
     Each leg gets exactly one arrival per scenario, shared across all deadlines.
     """
-    if not 1 <= count <= 10000 or not 0 <= common_shock_weight <= 1:
+    if common_shock_weight is None:
+        if model.fitted_common_shock_weight is None:
+            raise ValueError("Timing model has no fitted common-shock weight")
+        effective_weight = model.fitted_common_shock_weight
+        correlation_classification = "fitted_and_calibrated_quantile_mixture"
+    else:
+        effective_weight = common_shock_weight
+        correlation_classification = "assumed_quantile_mixture"
+    if not 1 <= count <= 10000 or not 0 <= effective_weight <= 1:
         raise ValueError("Use 1–10000 scenarios and a common-shock weight between zero and one")
     if as_of.tzinfo is None or as_of <= model.trained_through:
         raise ValueError("Timing inference must follow training-label maturity")
@@ -288,7 +385,7 @@ def forecast_arrivals(
     rng = random.Random(seed)
     draws = []
     for _ in range(count):
-        shared, common = rng.random(), rng.random() < common_shock_weight
+        shared, common = rng.random(), rng.random() < effective_weight
         draws.append(
             {
                 leg_id: support[
@@ -327,8 +424,8 @@ def forecast_arrivals(
             "method": model.method,
             "seed": seed,
             "scenario_count": count,
-            "common_shock_weight": common_shock_weight,
-            "correlation_classification": "assumed_quantile_mixture",
+            "common_shock_weight": effective_weight,
+            "correlation_classification": correlation_classification,
             "predictions": predictions,
             "arrivals": [
                 {key: value.isoformat() if value else None for key, value in draw.items()}

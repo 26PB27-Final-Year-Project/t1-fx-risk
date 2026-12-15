@@ -55,11 +55,23 @@ class WorkflowRequest(BaseModel):
     funding_stress_rate: float = Field(default=0.1, ge=0, le=1)
     late_confirmation_rate: float = Field(default=0.08, ge=0, le=1)
     ssi_mismatch_rate: float = Field(default=0.06, ge=0, le=1)
+    fx_timing_preset: Literal["standard", "near-deadline"] = "standard"
+    calendar_bundle: Literal["global-2026-2027", "global-2026-2027-ccil"] = "global-2026-2027"
+    securities_mode: Literal["assumed-available", "inventory-v1"] = "assumed-available"
+    security_shortage_rate: float = Field(default=0.0, ge=0, le=1)
+    partial_fill_allowed: bool = False
+    netting_enabled: bool = False
+    security_sell_rate: float = Field(default=0.0, ge=0, le=1)
+    timing_method: Literal[
+        "empirical-route-survival-v1",
+        "calibrated-route-timing-v1",
+        "fitted-timing-dependence-v1",
+    ] = "empirical-route-survival-v1"
     budget: Decimal = Field(default=Decimal("30000"), ge=0, le=100000000, decimal_places=2)
     currency: Literal["USD"] = "USD"
     scenario_count: int = Field(default=200, ge=1, le=500, strict=True)
     scenario_seed: int = Field(default=42, ge=0, le=2**32 - 1, strict=True)
-    common_shock_weight: float = Field(default=0.5, ge=0, le=1)
+    common_shock_weight: float | None = Field(default=0.5, ge=0, le=1)
     budgets: list[Decimal] = Field(
         default_factory=lambda: [Decimal(0), Decimal(15000), Decimal(30000)],
         min_length=1,
@@ -80,6 +92,13 @@ class WorkflowRequest(BaseModel):
                 "funding_stress_rate",
                 "late_confirmation_rate",
                 "ssi_mismatch_rate",
+                "fx_timing_preset",
+                "calendar_bundle",
+                "securities_mode",
+                "security_shortage_rate",
+                "partial_fill_allowed",
+                "netting_enabled",
+                "security_sell_rate",
             ):
                 data.pop(key, None)
         return data
@@ -106,7 +125,12 @@ class WorkflowRequest(BaseModel):
 
 
 def generation_config(request, *, today=None):
-    config = load_config(Path(__file__).resolve().parents[2] / "configs/generation/smoke.json")
+    config_file = (
+        "configs/generation/near-deadline.json"
+        if request.fx_timing_preset == "near-deadline"
+        else "configs/generation/smoke.json"
+    )
+    config = load_config(Path(__file__).resolve().parents[2] / config_file)
     data = config.model_dump() | {
         key: getattr(request, key)
         for key in (
@@ -118,11 +142,19 @@ def generation_config(request, *, today=None):
             "funding_stress_rate",
             "late_confirmation_rate",
             "ssi_mismatch_rate",
+            "calendar_bundle",
+            "securities_mode",
+            "security_shortage_rate",
+            "partial_fill_allowed",
+            "netting_enabled",
+            "security_sell_rate",
         )
     }
     today = today or datetime.fromisoformat(online_time()["utc_now"]).astimezone(UTC).date()
     data["start_date"] = request.start_date or recommended_start(today, request.trading_days)
-    config = GenerationConfig.model_validate(data)
+    from t1fx.market_data import apply_calendar_bundle
+
+    config = apply_calendar_bundle(GenerationConfig.model_validate(data))
     # Validate the same schedule used by preview and generation, not a padded estimate.
     from t1fx.calendars import local_instant
     from t1fx.generation import generation_schedule
@@ -335,7 +367,15 @@ def _scenario_compatibility(root, request, scenarios, replay):
                     replay["rows"], {t.trade_id: t.model_dump(mode="json") for t in scenario.trades}
                 )
             if request.timing_model_id and request.kind != "prepare":
-                ensure_timing_compatible(root, request.timing_model_id, scenario)
+                model = ensure_timing_compatible(root, request.timing_model_id, scenario)
+                if request.common_shock_weight is None and model.fitted_common_shock_weight is None:
+                    raise ValueError(
+                        "Selected timing model has no fitted dependence weight; enter a manual common-shock weight"
+                    )
+            elif request.common_shock_weight is None and request.kind == "compare":
+                raise ValueError(
+                    "Fitted common-shock weight requires selecting a fitted timing model"
+                )
     except (ValueError, RuntimeError, OSError, ImportError, KeyError) as exc:
         reasons.append(str(exc))
     return {"eligible": not reasons, "reasons": reasons}
@@ -454,7 +494,9 @@ def _execute_job(root, payload, checkpoint, progress):
         save(
             "Training FX timing model",
             "timing_model_id",
-            lambda: train_timing(root, dataset_id)["timing_model_id"],
+            lambda: train_timing(root, dataset_id, method=request.timing_method)[
+                "timing_model_id"
+            ],
         )
     if request.kind in ("generate", "train-risk", "train-timing", "train-both"):
         return {"stage": "Completed", "outputs": outputs}

@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 
 type Dataset = { dataset_id: string; name: string };
 type Draft = { datasets: string[]; budgets: string; seeds: string; shocks: string;
-  count: string; bias: string; costs: string; ablations: boolean };
+  count: string; bias: string; costs: string; ablations: boolean; timingMethod: string; hypothesis: string };
 type Submission = { path: string; body: Record<string, unknown>; key: string };
 const defaults: Draft = { datasets: [], budgets: '0,15000,30000', seeds: '7,42,101',
-  shocks: '0.5', count: '100', bias: '0', costs: '1', ablations: false };
+  shocks: '0.5', count: '100', bias: '0', costs: '1', ablations: false, timingMethod: 'empirical-route-survival-v1', hypothesis: '' };
 const datasetId = /^dataset-[0-9a-f]{20}$/;
 const studyId = /^run-[0-9a-f]{20}$/;
 const jobIdPattern = /^job-[a-z0-9-]+$/;
@@ -26,7 +26,7 @@ function savedDraft(): Draft {
   const old = json('research-study-draft');
   const draft = { ...defaults, datasets: [] as string[] };
   if (!old || typeof old !== 'object') return draft;
-  for (const key of ['budgets', 'seeds', 'shocks', 'count', 'bias', 'costs'] as const) {
+  for (const key of ['budgets', 'seeds', 'shocks', 'count', 'bias', 'costs', 'timingMethod', 'hypothesis'] as const) {
     if (typeof old[key] === 'string' || typeof old[key] === 'number') draft[key] = String(old[key]);
   }
   draft.ablations = old.ablations === true;
@@ -211,6 +211,7 @@ export function useResearchStudy(datasets: Dataset[], catalogReady: boolean) {
         kind: 'study', dataset_ids: draft.datasets, budgets: draft.budgets.split(',').map(s => s.trim()),
         forecast_seeds: list(draft.seeds), common_shock_weights: list(draft.shocks), scenario_count: Number(draft.count),
         feature_ablations: draft.ablations, timing_bias_minutes: list(draft.bias), cost_multipliers: list(draft.costs),
+        timing_method: draft.timingMethod, hypothesis: draft.hypothesis.trim(),
       } });
     } catch (e) { setError(message(e)); }
   }

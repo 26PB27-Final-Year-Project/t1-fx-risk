@@ -16,10 +16,15 @@ async function seed(page, values) {
     localStorage.setItem('recovery-test-seeded','true');
   }, values);
 }
+async function expand(page) {
+  const view = section(page);
+  await view.locator('summary').click();
+  await expect(view).toHaveAttribute('open', '');
+  return view;
+}
 async function open(page) {
   await page.goto('/?tab=Experiments');
-  await page.getByText('Research study · all held-out days',{exact:true}).click();
-  return section(page);
+  return expand(page);
 }
 
 test('research recovery clears deleted jobs and datasets only after a successful catalog read', async({page}) => {
@@ -55,12 +60,14 @@ test('research submission recovery reuses the request and key after a lost respo
   });
   await page.route('**/api/v1/jobs/job-recovered',route=>route.fulfill({json:{job_id:'job-recovered',status:'RUNNING',result:{stage:'Training risk model'}}}));
   let view=await open(page);
+  const failedSubmit=page.waitForResponse(r=>r.url().endsWith('/api/v1/studies/jobs')&&r.request().method()==='POST');
   await view.getByRole('button',{name:'Run research study',exact:true}).click();
+  await failedSubmit;
+  await expect(view).toHaveAttribute('open','');
   await expect(view.getByRole('button',{name:'Retry study submission',exact:true})).toBeEnabled();
   await expect(view.getByRole('button',{name:'Run research study',exact:true})).toBeDisabled();
   await page.reload();
-  await page.getByText('Research study · all held-out days',{exact:true}).click();
-  view=section(page);
+  view=await expand(page);
   await page.setViewportSize({width:390,height:844});
   await view.getByRole('button',{name:'Retry study submission',exact:true}).scrollIntoViewIfNeeded();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -91,8 +98,7 @@ test('research polling recovers automatically and cancellation remains pending u
   await expect(view.getByRole('status')).toContainText('CANCEL_REQUESTED');
   await expect(view.getByText(/active training or solver stage may still be running/)).toBeVisible();
   await page.reload();
-  await page.getByText('Research study · all held-out days',{exact:true}).click();
-  view=section(page);
+  view=await expand(page);
   await expect(view.getByRole('status')).toContainText('CANCEL_REQUESTED');
   await expect(view.getByRole('button',{name:'Run research study',exact:true})).toBeDisabled();
   status='CANCELED';

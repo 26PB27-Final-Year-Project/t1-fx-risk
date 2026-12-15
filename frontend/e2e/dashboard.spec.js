@@ -809,15 +809,17 @@ test('datasets with duplicate readable names remain distinguishable', async ({pa
   for(const d of datasets)await expect(page.getByRole('option',{name:`${d.name} · ${d.dataset_id.slice(-6)}`,exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByText('Research study · all held-out days',{exact:true}).click();
-  const first=page.getByRole('checkbox',{name:`${datasets[0].name} · aaaaaa`,exact:true});
-  const second=page.getByRole('checkbox',{name:`${datasets[1].name} · bbbbbb`,exact:true});
-  await second.check();
-  await expect(first).not.toBeChecked();
-  await expect(second).toBeChecked();
+  const studyPicker=page.getByRole('combobox',{name:'Study dataset selector',exact:true});
+  await studyPicker.click();
+  await page.getByRole('option',{name:`${datasets[1].name} · bbbbbb`,exact:true}).click();
+  await expect(studyPicker).toContainText(`${datasets[1].name} · bbbbbb`);
+  await studyPicker.click();
+  await expect(page.getByRole('option',{name:`${datasets[1].name} · bbbbbb`,exact:true})).toHaveAttribute('data-selected','true');
+  await expect(page.getByRole('option',{name:`${datasets[0].name} · aaaaaa`,exact:true})).not.toHaveAttribute('data-selected','true');
+  await page.keyboard.press('Escape');
   await page.reload();
   await page.getByText('Research study · all held-out days',{exact:true}).click();
-  await expect(second).toBeChecked();
-  await expect(first).not.toBeChecked();
+  await expect(studyPicker).toContainText(`${datasets[1].name} · bbbbbb`);
 });
 
 test('research study trains models, survives refresh and exports paired evidence', async ({page}) => {
@@ -832,7 +834,8 @@ test('research study trains models, survives refresh and exports paired evidence
   const section=page.locator('details').filter({has:page.locator('summary').filter({hasText:'Research study · all held-out days'})});
   const catalog=await (await page.request.get('/api/v1/workflow/catalog?include_models=false')).json();
   const dataset=catalog.datasets.find(d=>d.dataset_id===datasetId);
-  await section.getByRole('checkbox',{name:`${dataset.name} · ${datasetId.slice(-6)}`,exact:true}).check();
+  await section.getByRole('combobox',{name:'Study dataset selector',exact:true}).click();
+  await page.getByRole('option',{name:`${dataset.name} · ${datasetId.slice(-6)}`,exact:true}).click();
   await page.getByLabel('Study budgets (USD)',{exact:true}).fill('0');
   await page.getByLabel('Forecast seeds',{exact:true}).fill('42');
   await page.getByLabel('Timing draws',{exact:true}).fill('5');
@@ -860,12 +863,35 @@ test('research study trains models, survives refresh and exports paired evidence
   for(const message of report.timing_sensitivity.messages){
     await expect(page.getByRole('region',{name:'Timing sensitivity'})).toContainText(message);
   }
+  expect(report.pairwise_comparisons.length).toBeGreaterThan(0);
+  for(const theme of ['Light','Dark']){
+    await page.getByRole('button',{name:`${theme} theme`,exact:true}).click();
+    await section.getByRole('tab',{name:'Paired Significance',exact:true}).click();
+    await expect(section.getByRole('columnheader',{name:'Sign-flip p',exact:true})).toBeVisible();
+    const tabColors = await section.getByRole('tab',{name:'Paired Significance',exact:true}).evaluate(el => {
+      const style = getComputedStyle(el);
+      const track = getComputedStyle(el.parentElement);
+      return { bg: style.backgroundColor, color: style.color, trackBg: track.backgroundColor };
+    });
+    expect(tabColors.bg).not.toBe('rgba(0, 0, 0, 0)');
+    expect(tabColors.bg).not.toBe(tabColors.trackBg);
+    expect(tabColors.color).not.toBe(tabColors.bg);
+    await section.getByRole('tab',{name:'Models & Ablations',exact:true}).click();
+    await expect(section.getByRole('region',{name:'FX timing evaluation summary'})).toBeVisible();
+    await expect(section.getByRole('heading',{name:'Settlement-risk models (held-out test splits)'})).toBeVisible();
+  }
 });
 
 test('UI exposes dataset assumptions, fitted timing method, rolling treasury and external validation', async ({page}) => {
   await page.goto('/?tab=Experiments');
   await page.getByText('Dataset assumptions',{exact:true}).click();
   await expect(page.getByRole('combobox',{name:'FX timing assumption',exact:true})).toBeVisible();
+  await expect(page.getByRole('combobox',{name:'Bridge repayment policy',exact:true})).toBeVisible();
+  await page.getByRole('combobox',{name:'FX timing assumption',exact:true}).click();
+  const menuBg = await page.getByRole('listbox').evaluate(el => getComputedStyle(el.closest('[data-slot="select-content"]') || el).backgroundColor);
+  expect(menuBg).not.toBe('rgba(0, 0, 0, 0)');
+  await page.getByRole('option',{name:/Paper study/}).click();
+  await expect(page.getByRole('combobox',{name:'Bridge repayment policy',exact:true})).toContainText('Auto-repay on settlement');
   await expect(page.getByRole('combobox',{name:'Calendar bundle',exact:true})).toBeVisible();
   await expect(page.getByRole('combobox',{name:'Securities settlement',exact:true})).toBeVisible();
   await page.getByRole('combobox',{name:'Securities settlement',exact:true}).click();
@@ -879,6 +905,40 @@ test('UI exposes dataset assumptions, fitted timing method, rolling treasury and
   expect(boxInput && boxLabel && boxLabel.height < 64 && Math.abs((boxInput.y + boxInput.height / 2) - (boxLabel.y + boxLabel.height / 2)) < 16).toBeTruthy();
   await expect(page.getByRole('combobox',{name:'FX timing method',exact:true})).toBeVisible();
   await page.getByText('Rolling multi-day treasury replay (opt-in)',{exact:true}).click();
+  await expect(page.getByRole('combobox',{name:'Rolling replay dataset',exact:true})).toBeVisible();
+  const [rollDsBox, rollPresetBox] = await Promise.all([
+    page.getByRole('combobox',{name:'Rolling replay dataset',exact:true}).boundingBox(),
+    page.getByRole('combobox',{name:'Replay scenario preset',exact:true}).boundingBox(),
+  ]);
+  expect(rollDsBox && rollPresetBox && Math.abs(rollDsBox.y - rollPresetBox.y) <= 2).toBeTruthy();
+  await page.getByText('Research study · all held-out days',{exact:true}).click();
+  for(const theme of ['Light','Dark']){
+    await page.getByRole('button',{name:`${theme} theme`,exact:true}).click();
+    const blockColors = await page.locator('.workflow-card-disclosure .study-block').first().evaluate(el => {
+      const style = getComputedStyle(el);
+      return { bg: style.backgroundColor, color: style.color };
+    });
+    expect(blockColors.bg).not.toBe('rgba(0, 0, 0, 0)');
+    expect(blockColors.color).not.toBe(blockColors.bg);
+    const outlineBgs = await page.locator('.page-content [data-slot="button"][data-variant="outline"]').evaluateAll(els =>
+      [...new Set(els.filter(e => getComputedStyle(e).display !== 'none').map(e => getComputedStyle(e).backgroundColor))]
+    );
+    expect(outlineBgs.length).toBe(1);
+    const defaultBgs = await page.locator('.page-content [data-slot="button"][data-variant="default"]').evaluateAll(els =>
+      [...new Set(els.filter(e => getComputedStyle(e).display !== 'none').map(e => getComputedStyle(e).backgroundColor))]
+    );
+    expect(defaultBgs.length).toBe(1);
+  }
+  const [presetBox, shockBox, methodBox] = await Promise.all([
+    page.getByRole('combobox',{name:'Study design preset',exact:true}).boundingBox(),
+    page.getByRole('combobox',{name:'Shared FX delay assumption',exact:true}).boundingBox(),
+    page.getByRole('combobox',{name:'Study FX timing method',exact:true}).boundingBox(),
+  ]);
+  expect(presetBox && shockBox && methodBox && Math.abs(presetBox.y - shockBox.y) <= 2 && Math.abs(shockBox.y - methodBox.y) <= 2).toBeTruthy();
+  await page.getByRole('combobox',{name:'Study design preset',exact:true}).click();
+  await page.getByRole('option',{name:/Paper benchmark/}).click();
+  await expect(page.getByLabel('Study budgets (USD)',{exact:true})).toHaveValue('0,30000,100000,250000');
+  await expect(page.getByRole('combobox',{name:'Shared FX delay assumption',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Model health',exact:true}).click();
   await page.getByText('External settlement validation (observed or example JSON)',{exact:true}).click();
   await expect(page.getByRole('button',{name:'Evaluate external observations',exact:true})).toBeVisible();

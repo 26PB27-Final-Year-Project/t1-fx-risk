@@ -42,7 +42,11 @@ test('research recovery clears deleted jobs and datasets only after a successful
   await expect(view.getByRole('button',{name:'Run research study',exact:true})).toBeDisabled();
   expect(JSON.parse(await page.evaluate(()=>localStorage.getItem('research-study-draft'))).datasets).toEqual([ids[0],ids[1]]);
   release();
-  await expect(view.getByRole('checkbox',{name:'Available dataset · aaaaaa',exact:true})).toBeChecked();
+  const studyPicker=view.getByRole('combobox',{name:'Study dataset selector',exact:true});
+  await expect(studyPicker).toContainText('Available dataset · aaaaaa');
+  await studyPicker.click();
+  await expect(page.getByRole('option',{name:'Available dataset · aaaaaa',exact:true})).toHaveAttribute('data-selected','true');
+  await page.keyboard.press('Escape');
   await expect(view.getByRole('button',{name:'Run research study',exact:true})).toBeEnabled();
   await expect.poll(async()=>JSON.parse(await page.evaluate(()=>localStorage.getItem('research-study-draft'))).datasets).toEqual([ids[0]]);
   await expect.poll(()=>page.evaluate(()=>localStorage.getItem('research-study-job'))).toBeNull();
@@ -135,9 +139,15 @@ test('research draft migration handles malformed fields and enforces the dataset
   await expect(view.getByLabel('Study budgets (USD)',{exact:true})).toHaveValue('0,15000,30000');
   await expect(view.getByLabel('Timing draws',{exact:true})).toHaveValue('25');
   await expect(view.getByLabel('Forecast seeds',{exact:true})).toHaveValue('42');
-  for(let i=0;i<5;i++)await view.getByRole('checkbox',{name:`Research sample ${i} · ${ids[i].slice(-6)}`,exact:true}).check();
-  const sixth=view.getByRole('checkbox',{name:'Research sample 5 · ffffff',exact:true});
-  await expect(sixth).toBeDisabled();
-  await view.getByRole('checkbox',{name:'Research sample 0 · aaaaaa',exact:true}).uncheck();
-  await expect(sixth).toBeEnabled();
+  const selector=view.getByRole('combobox',{name:'Study dataset selector',exact:true});
+  for(let i=0;i<5;i++){
+    await selector.click();
+    await page.getByRole('option',{name:`Research sample ${i} · ${ids[i].slice(-6)}`,exact:true}).click();
+  }
+  await selector.click();
+  await expect(page.getByRole('option',{name:'Research sample 5 · ffffff',exact:true})).toHaveAttribute('aria-disabled','true');
+  await page.getByRole('option',{name:'Research sample 0 · aaaaaa',exact:true}).click();
+  await selector.click();
+  await expect(page.getByRole('option',{name:'Research sample 5 · ffffff',exact:true})).not.toHaveAttribute('aria-disabled','true');
+  await page.keyboard.press('Escape');
 });

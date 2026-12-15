@@ -22,6 +22,17 @@ def test_near_deadline_workflow_preset_overrides_only_when_selected():
         today=date(2026, 12, 15),
     )
     assert all(r.value_lag == 1 and r.classification == "scenario_override" for r in near.fx_routes)
+    paper = generation_config(
+        WorkflowRequest(
+            kind="generate",
+            fx_timing_preset="paper-study",
+            bridge_repayment_policy="on-settlement-v1",
+        ),
+        today=date(2026, 12, 15),
+    )
+    assert paper.fx_late_minutes == 720
+    assert paper.bridge_repayment_policy == "on-settlement-v1"
+    assert all(r.value_lag == 1 and r.classification == "scenario_override" for r in paper.fx_routes)
 
 
 def test_typed_requests_reject_paths_and_invalid_budgets():

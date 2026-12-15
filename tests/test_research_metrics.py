@@ -1,4 +1,4 @@
-from t1fx.research_metrics import policy_uncertainty
+from t1fx.research_metrics import pairwise_policy_comparisons, policy_uncertainty
 
 
 def rows(repeats=1):
@@ -82,3 +82,54 @@ def test_study_protocol_checks_flag_small_cohorts_missing_hypothesis_and_mixed_s
     assert any("< 3" in flag for flag in checks["flags"])
     assert any("separate studies" in flag for flag in checks["flags"])
     assert any("hypothesis" in flag for flag in checks["flags"])
+
+
+def test_pairwise_policy_comparisons_respects_episode_clustering_and_significance():
+    rows_list = []
+    for day in range(10):
+        for repeat in range(3):
+            rows_list.append(
+                dict(
+                    currency="USD",
+                    budget_limit="100000.00",
+                    policy_id="scenario-lp-v1",
+                    dataset_id="s1",
+                    scenario_id=f"day-{day}",
+                    forecast_seed=repeat,
+                    failed_count=5,
+                    total_cost="140.00",
+                )
+            )
+            rows_list.append(
+                dict(
+                    currency="USD",
+                    budget_limit="100000.00",
+                    policy_id="fixed-1",
+                    dataset_id="s1",
+                    scenario_id=f"day-{day}",
+                    forecast_seed=repeat,
+                    failed_count=7,
+                    total_cost="155.00",
+                )
+            )
+            rows_list.append(
+                dict(
+                    currency="USD",
+                    budget_limit="100000.00",
+                    policy_id="fixed-0.5",
+                    dataset_id="s1",
+                    scenario_id=f"day-{day}",
+                    forecast_seed=repeat,
+                    failed_count=5,
+                    total_cost="140.00",
+                )
+            )
+    pairwise = {r["comparator_policy"]: r for r in pairwise_policy_comparisons(rows_list)}
+    assert pairwise["fixed-1"]["matched_episodes"] == 10
+    assert pairwise["fixed-1"]["cost_saved"]["mean"] == 15.0
+    assert pairwise["fixed-1"]["failures_avoided"]["mean"] == 2.0
+    assert pairwise["fixed-1"]["win_episodes"] == 10
+    assert pairwise["fixed-1"]["loss_episodes"] == 0
+    assert pairwise["fixed-1"]["paired_permutation_p_value"] < 0.01
+    assert pairwise["fixed-0.5"]["tie_episodes"] == 10
+    assert pairwise["fixed-0.5"]["paired_permutation_p_value"] == 1.0

@@ -55,13 +55,16 @@ class WorkflowRequest(BaseModel):
     funding_stress_rate: float = Field(default=0.1, ge=0, le=1)
     late_confirmation_rate: float = Field(default=0.08, ge=0, le=1)
     ssi_mismatch_rate: float = Field(default=0.06, ge=0, le=1)
-    fx_timing_preset: Literal["standard", "near-deadline"] = "standard"
+    fx_timing_preset: Literal["standard", "near-deadline", "paper-study"] = "standard"
     calendar_bundle: Literal["global-2026-2027", "global-2026-2027-ccil"] = "global-2026-2027"
     securities_mode: Literal["assumed-available", "inventory-v1"] = "assumed-available"
     security_shortage_rate: float = Field(default=0.0, ge=0, le=1)
     partial_fill_allowed: bool = False
     netting_enabled: bool = False
     security_sell_rate: float = Field(default=0.0, ge=0, le=1)
+    bridge_repayment_policy: Literal[
+        "horizon-v1", "on-settlement-v1", "above-buffer-v1"
+    ] = "horizon-v1"
     timing_method: Literal[
         "empirical-route-survival-v1",
         "calibrated-route-timing-v1",
@@ -99,6 +102,7 @@ class WorkflowRequest(BaseModel):
                 "partial_fill_allowed",
                 "netting_enabled",
                 "security_sell_rate",
+                "bridge_repayment_policy",
             ):
                 data.pop(key, None)
         return data
@@ -125,11 +129,11 @@ class WorkflowRequest(BaseModel):
 
 
 def generation_config(request, *, today=None):
-    config_file = (
-        "configs/generation/near-deadline.json"
-        if request.fx_timing_preset == "near-deadline"
-        else "configs/generation/smoke.json"
-    )
+    config_file = {
+        "standard": "configs/generation/smoke.json",
+        "near-deadline": "configs/generation/near-deadline.json",
+        "paper-study": "configs/generation/paper-study.json",
+    }[request.fx_timing_preset]
     config = load_config(Path(__file__).resolve().parents[2] / config_file)
     data = config.model_dump() | {
         key: getattr(request, key)
@@ -148,6 +152,7 @@ def generation_config(request, *, today=None):
             "partial_fill_allowed",
             "netting_enabled",
             "security_sell_rate",
+            "bridge_repayment_policy",
         )
     }
     today = today or datetime.fromisoformat(online_time()["utc_now"]).astimezone(UTC).date()

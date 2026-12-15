@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from t1fx.datasets import validate_dataset
 from t1fx.experiments import csv_bytes, run_experiment
-from t1fx.research_metrics import policy_uncertainty
+from t1fx.research_metrics import pairwise_policy_comparisons, policy_uncertainty
 from t1fx.storage import RunStore, canonical_bytes, digest
 
 DatasetId = Annotated[str, Field(pattern=r"^dataset-[0-9a-f]{20}$")]
@@ -263,6 +263,7 @@ def _execute(root, request, checkpoint, progress):
         "protocol_checks": counts["protocol_checks"],
         "comparisons": rows,
         "uncertainty": policy_uncertainty(rows),
+        "pairwise_comparisons": pairwise_policy_comparisons(rows),
         "model_evaluation": evaluations,
         "timing_sensitivity": timing_sensitivity(root, rows),
         "dataset_manifests": provenance,

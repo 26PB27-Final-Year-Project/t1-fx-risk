@@ -8,7 +8,6 @@ from datetime import datetime
 import numpy as np
 
 from t1fx.domain import Snapshot
-from t1fx.snapshots import score_rules
 from t1fx.storage import digest
 
 STAGES = ("EXECUTED", "ALLOCATED", "CONFIRMED", "AFFIRMED", "INSTRUCTED")
@@ -108,44 +107,86 @@ class HistoryIndex:
         return (cp_failed + 10 * prior) / (cp_count + 10), cp_count
 
 
-def feature_row(row, trade, history):
+def _timestamp_cached(value, cache: dict[str, datetime] | None) -> datetime:
+    if isinstance(value, str):
+        if cache is not None:
+            cached = cache.get(value)
+            if cached is not None:
+                return cached
+        result = datetime.fromisoformat(value)
+        if result.tzinfo is None:
+            raise ValueError("Feature timestamps must be timezone-aware")
+        if cache is not None and len(cache) < 8192:
+            cache[value] = result
+        return result
+    if value.tzinfo is None:
+        raise ValueError("Feature timestamps must be timezone-aware")
+    return value
+
+
+def _extract_feature_row(row, trade, index: HistoryIndex, ts_cache: dict[str, datetime] | None):
     """History is never derived from future outcomes or simulation-truth columns."""
-    snapshot = as_snapshot(row)
+    bucket = row.get("bucket")
+    if isinstance(bucket, dict):
+        snap_pool = bucket.get("cash_pool_id")
+        snap_currency = bucket.get("currency")
+    else:
+        snap_pool = row.get("cash_pool_id")
+        snap_currency = row.get("currency")
     currency = trade.get("currency", trade.get("bucket", {}).get("currency"))
-    if currency not in ("USD", "EUR") or snapshot.bucket.currency != currency:
+    if currency not in ("USD", "EUR") or snap_currency != currency:
         raise ValueError(
             "Risk model supports USD or EUR settlement with matching trade and snapshot currencies"
         )
     if row.get("reference_policy_id") != "fixed-0":
         raise ValueError("Risk model requires fixed-0 reference-policy snapshots")
-    if snapshot.trade_id != trade["trade_id"]:
+    trade_id = row.get("trade_id")
+    if not isinstance(trade_id, str) or trade_id != trade["trade_id"]:
         raise ValueError("Snapshot/trade identity mismatch")
     pool = trade.get("cash_pool_id", trade.get("bucket", {}).get("cash_pool_id"))
+    if not isinstance(snap_pool, str) or not snap_pool or snap_pool != pool:
+        raise ValueError("Snapshot disagrees with the trade contract")
+    as_of = _timestamp_cached(row["as_of"], ts_cache)
+    horizon_at = _timestamp_cached(row["horizon_at"], ts_cache)
     if (
-        snapshot.bucket.cash_pool_id != pool
-        or snapshot.horizon_at != timestamp(trade["contractual_deadline_at"])
-        or timestamp(trade["executed_at"]) > snapshot.as_of
+        horizon_at != _timestamp_cached(trade["contractual_deadline_at"], ts_cache)
+        or _timestamp_cached(trade["executed_at"], ts_cache) > as_of
     ):
         raise ValueError("Snapshot disagrees with the trade contract")
-    if not timestamp(trade["available_at"]) <= snapshot.as_of < snapshot.horizon_at:
+    if not _timestamp_cached(trade["available_at"], ts_cache) <= as_of < horizon_at:
         raise ValueError("Trade is unavailable or snapshot is beyond the supported horizon")
-    if snapshot.instruction_state not in STAGES or snapshot.ssi_status not in SSI:
+    instruction_state = row["instruction_state"]
+    ssi_status = row["ssi_status"]
+    if instruction_state not in STAGES or ssi_status not in SSI:
         raise ValueError("Unsupported observable lifecycle state")
-    index = history if isinstance(history, HistoryIndex) else HistoryIndex(history)
-    rate, cp_count = index.features(snapshot.trade_id, trade["counterparty_id"], snapshot.as_of)
+    remaining = row["remaining_obligation_minor"]
+    pool_usable = row["pool_usable_minor"]
+    observed_settled = row["observed_settled"]
+    if (
+        type(remaining) is not int
+        or remaining < 0
+        or type(pool_usable) is not int
+        or type(observed_settled) is not bool
+    ):
+        as_snapshot(row)  # Trigger strict Snapshot contract validation errors.
+    minutes_aff = row["minutes_to_affirmation_cutoff"]
+    minutes_ddl = row["minutes_to_settlement_deadline"]
+    if type(minutes_aff) not in (int, float) or type(minutes_ddl) not in (int, float):
+        as_snapshot(row)
+    rate, cp_count = index.features(trade_id, trade["counterparty_id"], as_of)
     amount = trade["settlement_amount_minor"]
     if type(amount) is not int or amount <= 0:
         raise ValueError("Trade notional must be positive integer minor units")
 
     values = [
         math.log1p(amount / 100),
-        math.log1p(snapshot.remaining_obligation_minor / 100),
-        min(10, max(0, snapshot.pool_usable_minor / max(1, snapshot.remaining_obligation_minor))),
-        snapshot.minutes_to_affirmation_cutoff,
-        snapshot.minutes_to_settlement_deadline,
-        float(snapshot.observed_settled),
-        *[float(snapshot.instruction_state == stage) for stage in STAGES],
-        *[float(snapshot.ssi_status == state) for state in SSI],
+        math.log1p(remaining / 100),
+        min(10, max(0, pool_usable / max(1, remaining))),
+        float(minutes_aff),
+        float(minutes_ddl),
+        float(observed_settled),
+        *(float(instruction_state == stage) for stage in STAGES),
+        *(float(ssi_status == state) for state in SSI),
         rate,
         math.log1p(cp_count),
         float(not cp_count),
@@ -155,10 +196,18 @@ def feature_row(row, trade, history):
     return values
 
 
+def feature_row(row, trade, history):
+    """History is never derived from future outcomes or simulation-truth columns."""
+    index = history if isinstance(history, HistoryIndex) else HistoryIndex(history)
+    return _extract_feature_row(row, trade, index, None)
+
+
 def matrix(rows, trades, history):
     index = HistoryIndex(history)
+    ts_cache: dict[str, datetime] = {}
     return np.asarray(
-        [feature_row(row, trades[row["trade_id"]], index) for row in rows], dtype=np.float64
+        [_extract_feature_row(row, trades[row["trade_id"]], index, ts_cache) for row in rows],
+        dtype=np.float64,
     ).reshape((-1, len(FEATURES)))
 
 
@@ -168,7 +217,26 @@ def snapshot_weights(rows):
 
 
 def rule_scores(rows):
-    return np.asarray([score_rules(as_snapshot(row)).score / 100 for row in rows])
+    ts_cache: dict[str, datetime] = {}
+    scores = []
+    for row in rows:
+        observed_settled = row["observed_settled"]
+        as_of = _timestamp_cached(row["as_of"], ts_cache)
+        horizon_at = _timestamp_cached(row["horizon_at"], ts_cache)
+        if observed_settled or as_of >= horizon_at:
+            scores.append(0.0)
+            continue
+        score = 0
+        if row["pool_usable_minor"] < row["remaining_obligation_minor"]:
+            score += 35
+        if row["instruction_state"] != "INSTRUCTED":
+            score += 30
+        if row["ssi_status"] != "VALID":
+            score += 30
+        if score and row["minutes_to_settlement_deadline"] <= 120:
+            score += 5
+        scores.append(min(100, score) / 100)
+    return np.asarray(scores)
 
 
 def fit_preprocessing(x, weights):

@@ -557,6 +557,9 @@ def test_saved_dataset_ignores_invalid_unused_generation_fields():
         seed="",
     )
     assert request.trade_count == 1000
+    assert WorkflowRequest(kind="generate", trade_count=50000).trade_count == 50000
+    with pytest.raises(ValidationError):
+        WorkflowRequest(kind="generate", trade_count=50001)
     with pytest.raises(ValidationError):
         WorkflowRequest(kind="generate", trade_count="")
 

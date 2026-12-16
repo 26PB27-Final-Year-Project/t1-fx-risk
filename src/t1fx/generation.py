@@ -1,6 +1,7 @@
 """Seeded exogenous scenarios. Hidden draws never enter observable trade records."""
 
 import hashlib
+import struct
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -144,7 +145,7 @@ def load_config(path: Path) -> GenerationConfig:
 def random_stream(seed: int, *identity: object) -> np.random.Generator:
     """Mechanism-specific streams are stable when unrelated draws are added."""
     key = "\0".join((str(seed), *(str(item) for item in identity))).encode()
-    words = np.frombuffer(hashlib.sha256(key).digest(), dtype="<u4").tolist()
+    words = struct.unpack("<8I", hashlib.sha256(key).digest())
     return np.random.Generator(np.random.PCG64(np.random.SeedSequence(words)))
 
 
@@ -236,6 +237,20 @@ def generate_day(
             }
         )
     source_totals: dict[Currency, int] = {}
+    from t1fx.domain import CURRENCY_EXPONENT
+    from t1fx.fx_rates import valuation_rates
+
+    affirmation_cutoff = market.cutoff_at(day, "affirmation").astimezone(UTC)
+    settlement_open_utc = settlement_open.astimezone(UTC)
+    deadline_utc = deadline.astimezone(UTC)
+    start_utc = start.astimezone(UTC)
+    arrival_span_seconds = (close - start).total_seconds()
+    log_notional_median = np.log(config.notional_median_minor)
+    route_tzs = [ZoneInfo(r.timezone) for r in config.fx_routes]
+    credit_cache: dict[tuple[int, date, bool], datetime] = {}
+    price_val_cache: dict[tuple, tuple[dict, dict]] = {}
+    buy_currencies = tuple(sorted(r.sell_currency for r in config.fx_routes))
+
     for index in range(count):
         trade_id = f"{scenario_id}-T{index:06}"
         rng = random_stream(config.seed, day, index, "trade")
@@ -243,13 +258,13 @@ def generate_day(
         bucket = pools[int(rng.integers(len(pools)))]
         amount = int(
             np.clip(
-                rng.lognormal(np.log(config.notional_median_minor), config.notional_log_sigma),
+                rng.lognormal(log_notional_median, config.notional_log_sigma),
                 100,
                 1_000_000_000,
             )
         )
-        arrival_seconds = int(rng.beta(2, 2) * (close - start).total_seconds())
-        executed = start + timedelta(seconds=arrival_seconds)
+        arrival_seconds = int(rng.beta(2, 2) * arrival_span_seconds)
+        executed = start_utc + timedelta(seconds=arrival_seconds)
         security_id = f"EQ-{int(rng.integers(200)):04}"
         side = (
             "SELL"
@@ -282,9 +297,9 @@ def generate_day(
             settlement_amount_minor=amount,
             executed_at=executed,
             available_at=executed,
-            affirmation_cutoff_at=market.cutoff_at(day, "affirmation"),
-            settlement_open_at=settlement_open,
-            contractual_deadline_at=deadline,
+            affirmation_cutoff_at=affirmation_cutoff,
+            settlement_open_at=settlement_open_utc,
+            contractual_deadline_at=deadline_utc,
             side=side,
             security_quantity=security_quantity,
         )
@@ -350,36 +365,48 @@ def generate_day(
         if flags["funding_stress"]:
             prefund *= 1 - config.funding_stress_fraction
         cash[bucket] += int(prefund)
-        route = config.fx_routes[(route_offset + index) % len(config.fx_routes)]
+        route_idx = (route_offset + index) % len(config.fx_routes)
+        route = config.fx_routes[route_idx]
+        route_tz = route_tzs[route_idx]
         # FX replenishes the contractual obligation; opening cash is a separate initial resource.
         booked = executed + timedelta(minutes=10)
         if flags["missed_fx_cutoff"]:
-            route_day = booked.astimezone(ZoneInfo(route.timezone)).date()
+            route_day = booked.astimezone(route_tz).date()
             booked = max(
                 booked,
-                local_instant(route_day, route.booking_cutoff, route.timezone)
+                local_instant(route_day, route.booking_cutoff, route.timezone).astimezone(UTC)
                 + timedelta(minutes=30),
             )
         booked = max(booked, executed)
-        expected = route.expected_credit(booked)
-        from t1fx.domain import CURRENCY_EXPONENT
+        route_day_credit = booked.astimezone(route_tz).date()
+        after_cutoff = booked > local_instant(
+            route_day_credit, route.booking_cutoff, route.timezone
+        )
+        ckey = (route_idx, route_day_credit, after_cutoff)
+        expected = credit_cache.get(ckey)
+        if expected is None:
+            expected = route.expected_credit(booked).astimezone(UTC)
+            credit_cache[ckey] = expected
+        elif expected < booked:
+            raise ValueError("Configured credit time precedes booking; select a later route")
 
         # Use the preceding day's published reference, avoiding same-day publication lookahead.
-        from t1fx.fx_rates import valuation_rates
-
-        pricing_date = booked.astimezone(UTC).date() - timedelta(days=1)
+        pricing_date = booked.date() - timedelta(days=1)
         price_key = (
-            tuple(sorted(r.sell_currency for r in config.fx_routes)),
+            buy_currencies,
             pricing_date,
             route.buy_currency,
         )
-        if price_key not in daily_prices:
-            daily_prices[price_key] = reference_snapshot(*price_key)
-        snapshot = daily_prices[price_key]
-        rate = valuation_rates(snapshot, {route.sell_currency})[route.sell_currency]
-        quote = next(
-            row for row in snapshot["observations"] if row["currency"] == route.sell_currency
-        )
+        if price_key not in price_val_cache:
+            if price_key not in daily_prices:
+                daily_prices[price_key] = reference_snapshot(*price_key)
+            snapshot = daily_prices[price_key]
+            rates = valuation_rates(snapshot, set(buy_currencies))
+            quotes = {row["currency"]: row for row in snapshot["observations"]}
+            price_val_cache[price_key] = (rates, quotes)
+        rates_map, quotes_map = price_val_cache[price_key]
+        rate = rates_map[route.sell_currency]
+        quote = quotes_map[route.sell_currency]
         sell_amount = int(
             (Decimal(amount).scaleb(-CURRENCY_EXPONENT[route.buy_currency]) / rate)
             .scaleb(

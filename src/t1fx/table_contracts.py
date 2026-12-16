@@ -1,5 +1,6 @@
 """Storage contracts shared by canonical JSON and the optional Arrow adapter."""
 
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -21,67 +22,84 @@ class TableContract:
     private: bool = False
 
     def normalize(self, rows: list[dict]) -> list[dict]:
-        expected = {column.name for column in self.columns}
+        specs = tuple((c.name, c.kind, c.nullable) for c in self.columns)
+        expected = {c[0] for c in specs}
+        key_fields = self.key
         normalized, seen = [], set()
+        ts_cache: dict[str, str] = {}
+        dec_cache: set[str] = set()
         for row in rows:
-            if set(row) != expected:
+            if row.keys() != expected:
                 raise ValueError(f"{self.name}: columns do not match the explicit schema")
             converted = {}
-            for column in self.columns:
-                value = row[column.name]
+            for name, kind, nullable in specs:
+                value = row[name]
                 if value is None:
-                    if not column.nullable:
-                        raise ValueError(f"{self.name}.{column.name} cannot be null")
-                elif column.kind == "timestamp":
-                    timestamp = datetime.fromisoformat(value) if isinstance(value, str) else value
-                    if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
-                        raise ValueError(f"{self.name}.{column.name} requires an aware timestamp")
-                    value = timestamp.astimezone(UTC).isoformat(timespec="microseconds")
-                elif column.kind == "int64":
+                    if not nullable:
+                        raise ValueError(f"{self.name}.{name} cannot be null")
+                elif kind == "timestamp":
+                    if isinstance(value, str):
+                        cached = ts_cache.get(value)
+                        if cached is None:
+                            timestamp = datetime.fromisoformat(value)
+                            if timestamp.tzinfo is None:
+                                raise ValueError(f"{self.name}.{name} requires an aware timestamp")
+                            cached = timestamp.astimezone(UTC).isoformat(timespec="microseconds")
+                            if len(ts_cache) < 4096:
+                                ts_cache[value] = cached
+                        value = cached
+                    else:
+                        if not isinstance(value, datetime) or value.tzinfo is None:
+                            raise ValueError(f"{self.name}.{name} requires an aware timestamp")
+                        value = value.astimezone(UTC).isoformat(timespec="microseconds")
+                elif kind == "int64":
                     if type(value) is not int or not -(2**63) <= value < 2**63:
-                        raise ValueError(
-                            f"{self.name}.{column.name} requires a signed 64-bit integer"
-                        )
-                elif column.kind == "bool":
+                        raise ValueError(f"{self.name}.{name} requires a signed 64-bit integer")
+                elif kind == "bool":
                     if type(value) is not bool:
-                        raise ValueError(f"{self.name}.{column.name} requires a boolean")
-                elif column.kind == "float64":
-                    import math
-
+                        raise ValueError(f"{self.name}.{name} requires a boolean")
+                elif kind == "float64":
                     if type(value) not in (int, float) or not math.isfinite(value):
-                        raise ValueError(f"{self.name}.{column.name} requires a finite number")
+                        raise ValueError(f"{self.name}.{name} requires a finite number")
                     value = float(value)
-                elif column.kind == "strings":
+                elif kind == "strings":
                     if not isinstance(value, (list, tuple)) or any(
                         not isinstance(v, str) for v in value
                     ):
-                        raise ValueError(f"{self.name}.{column.name} requires a string list")
+                        raise ValueError(f"{self.name}.{name} requires a string list")
                     value = list(value)
-                elif column.kind in ("string", "decimal_string"):
+                elif kind == "string":
                     if isinstance(value, Decimal):
                         value = str(value)
-                    if not isinstance(value, str):
-                        raise ValueError(f"{self.name}.{column.name} requires a string")
-                    if column.kind == "decimal_string":
+                    elif not isinstance(value, str):
+                        raise ValueError(f"{self.name}.{name} requires a string")
+                elif kind == "decimal_string":
+                    if isinstance(value, Decimal):
+                        value = str(value)
+                    elif not isinstance(value, str):
+                        raise ValueError(f"{self.name}.{name} requires a string")
+                    if value not in dec_cache:
                         try:
                             finite = Decimal(value).is_finite()
                         except InvalidOperation:
                             finite = False
                         if not finite:
-                            raise ValueError(f"{self.name}.{column.name} requires a finite decimal")
+                            raise ValueError(f"{self.name}.{name} requires a finite decimal")
+                        if len(dec_cache) < 4096:
+                            dec_cache.add(value)
                 else:
-                    raise ValueError(f"Unknown storage type: {column.kind}")
-                converted[column.name] = value
+                    raise ValueError(f"Unknown storage type: {kind}")
+                converted[name] = value
             if converted["schema_version"] != "1.0":
                 raise ValueError("Unsupported table schema version")
             if converted["split"] not in {"train", "tuning", "calibration", "test"}:
                 raise ValueError("Unknown dataset partition")
-            identity = tuple(converted[key] for key in self.key)
+            identity = tuple(converted[key] for key in key_fields)
             if identity in seen:
                 raise ValueError(f"{self.name}: duplicate primary key {identity}")
             seen.add(identity)
             normalized.append(converted)
-        return sorted(normalized, key=lambda row: tuple(row[key] for key in self.key))
+        return sorted(normalized, key=lambda row: tuple(row[key] for key in key_fields))
 
     def description(self) -> dict:
         return {
@@ -283,20 +301,29 @@ def arrow_schema(contract: TableContract):
     )
 
 
-def write_parquet(path: Path, contract: TableContract, rows: list[dict]) -> None:
+def write_parquet(
+    path: Path, contract: TableContract, rows: list[dict], *, normalized: bool = False
+) -> None:
     schema = arrow_schema(contract)
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    normalized = contract.normalize(rows)
+    norm_rows = rows if normalized else contract.normalize(rows)
     timestamps = {column.name for column in contract.columns if column.kind == "timestamp"}
-    converted = [
-        {
-            key: datetime.fromisoformat(value) if key in timestamps and value is not None else value
-            for key, value in row.items()
-        }
-        for row in normalized
-    ]
+    ts_cache: dict[str, datetime] = {}
+    converted = []
+    for row in norm_rows:
+        item = dict(row)
+        for key in timestamps:
+            val = item[key]
+            if val is not None and isinstance(val, str):
+                dt = ts_cache.get(val)
+                if dt is None:
+                    dt = datetime.fromisoformat(val)
+                    if len(ts_cache) < 4096:
+                        ts_cache[val] = dt
+                item[key] = dt
+        converted.append(item)
     table = pa.Table.from_pylist(converted, schema=schema)
     table.validate(full=True)
     pq.write_table(
@@ -323,16 +350,27 @@ def read_parquet(path: Path, contract: TableContract) -> list[dict]:
     import pyarrow as pa
 
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    columns = {}
+    ts_cache: dict[int, datetime] = {}
+    col_names = [c.name for c in contract.columns]
+    col_lists = []
     for column in contract.columns:
         values = table[column.name]
         if column.kind == "timestamp":
-            columns[column.name] = [
-                None if value is None else epoch + timedelta(microseconds=value)
-                for value in values.cast(pa.int64()).to_pylist()
-            ]
+            py_ints = values.cast(pa.int64()).to_pylist()
+            converted_ts = []
+            for value in py_ints:
+                if value is None:
+                    converted_ts.append(None)
+                else:
+                    dt = ts_cache.get(value)
+                    if dt is None:
+                        dt = epoch + timedelta(microseconds=value)
+                        if len(ts_cache) < 4096:
+                            ts_cache[value] = dt
+                    converted_ts.append(dt)
+            col_lists.append(converted_ts)
         else:
-            columns[column.name] = values.to_pylist()
+            col_lists.append(values.to_pylist())
     return contract.normalize(
-        [dict(zip(columns, values, strict=False)) for values in zip(*columns.values(), strict=False)]
+        [dict(zip(col_names, values, strict=False)) for values in zip(*col_lists, strict=False)]
     )

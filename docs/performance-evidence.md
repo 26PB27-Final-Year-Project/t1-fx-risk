@@ -31,7 +31,7 @@ Cold instrumented validation improved by about 31%. These runs did not flush OS
 disk caches. Tracemalloc adds substantial overhead; these are not uninstrumented
 page-load timings. Peak Python allocations remained about 400 MiB.
 
-## Current UI limit: 20,000 trades
+## Historical UI limit: 20,000 trades
 
 New separate dataset `dataset-c890a4d7013b88aa70a7` contains 20,000 trades across
 30 generated trading days, with JSON and Parquet. Existing data was preserved.
@@ -86,4 +86,27 @@ The immutable evidence is `capacity-artifacts-v2/benchmark-100k.json`; its code
 hash is `148d7f7ca8944663cc5eefe1aaf8ccd8967c01228d094ec3b78be92433206ad4`.
 This host did not expose peak RSS to the benchmark process, so memory is recorded
 as unavailable rather than estimated. The result verifies the 100,000-trade CLI
-limit; the dashboard maximum remains 20,000 trades until a separate product decision.
+limit.
+
+## Post-optimization 20,000- and 50,000-trade measurements (UI limit raised to 50,000)
+
+After optimizing:
+- `TimingModel` (`bisect` numeric delay lookups instead of per-leg `datetime` sorting, exact $O(M \log M)$ pair covariance instead of $O(M^2)$, and removal of duplicate `support()` scoring),
+- `funding.py` (`Bucket` grouping without repeated Pydantic equality checks, invariant scenario trade-movement reuse across arrival draws, and direct `coo_matrix` construction),
+- `table_contracts.py` & `datasets.py` (cached timestamp normalization, single-pass canonical JSON hashing, Parquet round-trip comparison without triple JSON serialization, and verified release registration),
+- `features.py` & `generation.py` (cached feature/snapshot timestamp checks and `struct.unpack` RNG seeding), and
+- `api.py` (bounded LRU indexing of run trades + `GZipMiddleware`),
+
+the same macOS arm64 Python 3.11.16 machine (using frozen reference FX quotes) measured:
+
+| Operation | 20k baseline | 20k optimized | 50k optimized |
+| --- | ---: | ---: | ---: |
+| Dataset generation (`generate_release`) | 20.741 s | 15.089 s | 39.901 s |
+| Warm validation (`reuse_verified=True`) | — | 0.102 s | 0.245 s |
+| FX timing training (`fitted-timing-dependence-v1`) | 14.723 s | 0.636 s | 1.912 s |
+| Risk model training (`train_model`) | 13.842 s | 12.792 s | 34.744 s |
+| Single-day comparison (`run_comparison`, 200 draws) | 9.135 s | 3.569 s | 9.741 s |
+| Trades API (`/trades`, cached repeat) | — | 0.003 s | 0.004 s |
+| Process peak RSS | 1,903.7 MiB | 1,911.2 MiB | 3,129.8 MiB |
+
+Based on the ~3.06 GiB peak RSS and ~40 s generation / ~10 s replay latency at 50,000 trades, the interactive dashboard & workflow ceiling (`WorkflowRequest` and frontend form bounds) is set to **50,000 trades** to fit safely within a 2 OCPU / 12 GB RAM Oracle Cloud Ampere A1 server while the CLI generator retains its 100,000-trade ceiling.

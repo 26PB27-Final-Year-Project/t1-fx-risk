@@ -9,11 +9,12 @@ import os
 import random
 import re
 import tempfile
+from bisect import bisect_right
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field, PrivateAttr, model_validator
 
 from t1fx.domain import Contract, FXLeg
 from t1fx.storage import ArtifactError, canonical_bytes, digest
@@ -37,6 +38,9 @@ class TimingModel(Contract):
     training_count: int = Field(gt=0)
     calibration_bins: tuple[tuple[float, float, float], ...] = ()
     fitted_common_shock_weight: float | None = Field(default=None, ge=0, le=1)
+    _route_cache: dict[str, tuple[tuple[float | None, ...], tuple[float, ...], int]] = PrivateAttr(
+        default_factory=dict
+    )
 
     @model_validator(mode="after")
     def valid_support(self):
@@ -50,7 +54,7 @@ class TimingModel(Contract):
             raise ValueError("Fitted timing dependence model requires fitted_common_shock_weight")
         return self
 
-    def support(self, leg: FXLeg, as_of: datetime):
+    def _validate_inference(self, leg: FXLeg, as_of: datetime) -> str:
         if self.method not in METHODS:
             raise ValueError("Unsupported timing model method")
         if as_of.tzinfo is None or as_of <= self.trained_through:
@@ -60,20 +64,52 @@ class TimingModel(Contract):
         route = f"{leg.sell_currency}/{leg.bucket.currency}"
         if route not in self.delays_seconds:
             raise ValueError(f"Timing model has no training observations for route {route}")
-        arrivals = [
-            None if delay is None else leg.expected_credit_at + timedelta(seconds=delay)
-            for delay in self.delays_seconds[route]
-        ]
+        return route
+
+    def _route_delays(self, route: str) -> tuple[tuple[float, ...], int]:
+        raw = self.delays_seconds[route]
+        cached = self._route_cache.get(route)
+        # Recompute if delays_seconds was replaced on a shallow model_copy.
+        if cached is not None and cached[0] is raw:
+            return cached[1], cached[2]
+        finite = tuple(sorted(d for d in raw if d is not None))
+        none_count = len(raw) - len(finite)
+        self._route_cache[route] = (raw, finite, none_count)
+        return finite, none_count
+
+    @staticmethod
+    def _cutoff_index(
+        finite: tuple[float, ...], expected_credit_at: datetime, cutoff: datetime, lo: int = 0
+    ) -> int:
+        n = len(finite)
+        approx = (cutoff - expected_credit_at).total_seconds() - 2e-6
+        idx = bisect_right(finite, approx, lo=lo)
+        while idx < n and expected_credit_at + timedelta(seconds=finite[idx]) <= cutoff:
+            idx += 1
+        return idx
+
+    def support(self, leg: FXLeg, as_of: datetime):
+        route = self._validate_inference(leg, as_of)
+        finite, none_count = self._route_delays(route)
+        idx = self._cutoff_index(finite, leg.expected_credit_at, as_of)
         # An unposted receipt is conditioned on survival through decision time.
-        arrivals = [arrival for arrival in arrivals if arrival is None or arrival > as_of]
         # Outside empirical support, never invent a certain near-term receipt.
-        return sorted(arrival for arrival in arrivals if arrival is not None) + [
-            None for arrival in arrivals if arrival is None
-        ] or [None]
+        arrivals = [leg.expected_credit_at + timedelta(seconds=d) for d in finite[idx:]]
+        if none_count:
+            arrivals.extend([None] * none_count)
+        return arrivals or [None]
 
     def late_probability(self, leg: FXLeg, as_of: datetime, target: datetime) -> float:
-        support = self.support(leg, as_of)
-        raw = sum(value is None or value > target for value in support) / len(support)
+        route = self._validate_inference(leg, as_of)
+        finite, none_count = self._route_delays(route)
+        n = len(finite)
+        idx_as_of = self._cutoff_index(finite, leg.expected_credit_at, as_of)
+        total = (n - idx_as_of) + none_count
+        if total == 0 or target <= as_of:
+            raw = 1.0
+        else:
+            idx_target = self._cutoff_index(finite, leg.expected_credit_at, target, lo=idx_as_of)
+            raw = ((n - idx_target) + none_count) / total
         if self.method not in (CALIBRATED_METHOD, FITTED_DEPENDENCE_METHOD):
             return raw
         for lower, upper, observed in self.calibration_bins:
@@ -149,29 +185,31 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
     calibration_bins = ()
     fitted_weight = None
     dependence_fit = None
+    route_late_prob = {
+        route: sum(d is None or d > 0 for d in route_delays) / len(route_delays)
+        for route, route_delays in delays.items()
+    }
     if method in (CALIBRATED_METHOD, FITTED_DEPENDENCE_METHOD):
         calibration = [leg for leg in legs if leg["split"] == "calibration"]
-        raw = []
+        bin_sums = [0] * 10
+        bin_counts = [0] * 10
         for row in calibration:
-            leg = leg_from_row(row)
-            target = timestamp(row["expected_credit_at"])
-            support = [d for d in delays.get(f"{leg.sell_currency}/{leg.bucket.currency}", ())]
-            if not support:
+            route = f"{row['sell_currency']}/{row['currency']}"
+            probability = route_late_prob.get(route)
+            if probability is None:
                 continue
-            probability = sum(d is None or d > 0 for d in support) / len(support)
-            credit = credits.get(leg.fx_leg_id)
-            raw.append((probability, int(credit is None or timestamp(credit["available_at"]) > target)))
-        if raw:
-            calibration_bins = tuple(
-                (index / 10, (index + 1) / 10, sum(label for p, label in raw if min(int(p * 10), 9) == index) / len(group))
-                for index in range(10)
-                if (group := [label for p, label in raw if min(int(p * 10), 9) == index])
-            )
+            target = timestamp(row["expected_credit_at"])
+            credit = credits.get(row["fx_leg_id"])
+            label = int(credit is None or timestamp(credit["available_at"]) > target)
+            idx = min(int(probability * 10), 9)
+            bin_sums[idx] += label
+            bin_counts[idx] += 1
+        calibration_bins = tuple(
+            (index / 10, (index + 1) / 10, bin_sums[index] / bin_counts[index])
+            for index in range(10)
+            if bin_counts[index]
+        )
     if method == FITTED_DEPENDENCE_METHOD:
-        route_late_prob = {
-            route: sum(d is None or d > 0 for d in route_delays) / len(route_delays)
-            for route, route_delays in delays.items()
-        }
         train_by_scenario = {}
         for leg in training:
             route = f"{leg['sell_currency']}/{leg['currency']}"
@@ -185,12 +223,27 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
             )
         cov_sum, max_cov_sum = 0.0, 0.0
         for group in train_by_scenario.values():
-            for i in range(len(group)):
-                yi, pi = group[i]
-                for j in range(i + 1, len(group)):
-                    yj, pj = group[j]
-                    cov_sum += (yi - pi) * (yj - pj)
-                    max_cov_sum += min(pi, pj) - pi * pj
+            m = len(group)
+            if m < 2:
+                continue
+            sum_d = 0.0
+            sum_d2 = 0.0
+            ps = []
+            for yi, pi in group:
+                d = yi - pi
+                sum_d += d
+                sum_d2 += d * d
+                ps.append(pi)
+            cov_sum += 0.5 * (sum_d * sum_d - sum_d2)
+            ps.sort()
+            sum_p = 0.0
+            sum_p2 = 0.0
+            min_sum = 0.0
+            for idx, p in enumerate(ps):
+                min_sum += p * (m - 1 - idx)
+                sum_p += p
+                sum_p2 += p * p
+            max_cov_sum += min_sum - 0.5 * (sum_p * sum_p - sum_p2)
         raw_weight = max(0.0, min(1.0, cov_sum / max_cov_sum)) if max_cov_sum > 0 else 0.5
         cal_groups = {}
         for row in [leg for leg in legs if leg["split"] == "calibration"]:
@@ -276,7 +329,6 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
                 or (credit and timestamp(credit["available_at"]) <= as_of)
             ):
                 continue
-            support = model.support(leg, as_of)
             probability = model.late_probability(leg, as_of, target)
             label = int(credit is None or timestamp(credit["available_at"]) > target)
             predictions.append(
@@ -288,20 +340,21 @@ def train_timing(root: Path, dataset_id: str, *, method: str = METHOD):
                     "label": label,
                 }
             )
-    reliability = []
-    for index in range(10):
-        group = [row for row in predictions if min(int(row["probability"] * 10), 9) == index]
-        reliability.append(
-            {
-                "lower": index / 10,
-                "upper": (index + 1) / 10,
-                "count": len(group),
-                "mean_probability": (
-                    sum(r["probability"] for r in group) / len(group) if group else None
-                ),
-                "late_frequency": (sum(r["label"] for r in group) / len(group) if group else None),
-            }
-        )
+    bins: list[list[dict]] = [[] for _ in range(10)]
+    for row in predictions:
+        bins[min(int(row["probability"] * 10), 9)].append(row)
+    reliability = [
+        {
+            "lower": index / 10,
+            "upper": (index + 1) / 10,
+            "count": len(group),
+            "mean_probability": (
+                sum(r["probability"] for r in group) / len(group) if group else None
+            ),
+            "late_frequency": (sum(r["label"] for r in group) / len(group) if group else None),
+        }
+        for index, group in enumerate(bins)
+    ]
     metrics = {
         "split": "test",
         "reliability_bins": reliability,

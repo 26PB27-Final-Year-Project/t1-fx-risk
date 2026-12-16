@@ -920,14 +920,21 @@ test('UI exposes dataset assumptions, fitted timing method, rolling treasury and
     });
     expect(blockColors.bg).not.toBe('rgba(0, 0, 0, 0)');
     expect(blockColors.color).not.toBe(blockColors.bg);
-    const outlineBgs = await page.locator('.page-content [data-slot="button"][data-variant="outline"]').evaluateAll(els =>
-      [...new Set(els.filter(e => getComputedStyle(e).display !== 'none').map(e => getComputedStyle(e).backgroundColor))]
-    );
-    expect(outlineBgs.length).toBe(1);
-    const defaultBgs = await page.locator('.page-content [data-slot="button"][data-variant="default"]').evaluateAll(els =>
-      [...new Set(els.filter(e => getComputedStyle(e).display !== 'none').map(e => getComputedStyle(e).backgroundColor))]
-    );
-    expect(defaultBgs.length).toBe(1);
+    await expect.poll(async () => {
+      const bgs = await page.locator('.page-content [data-slot="button"][data-variant="default"], .page-content [data-slot="button"][data-variant="outline"], .page-content [data-slot="button"][data-variant="secondary"]').evaluateAll(els =>
+        [...new Set(els.filter(e => getComputedStyle(e).display !== 'none').map(e => getComputedStyle(e).backgroundColor))]
+      );
+      if (bgs.length !== 1) return false;
+      const rgb = bgs[0].match(/\d+/g).slice(0,3).map(Number);
+      return theme === 'Light' ? rgb[0] < 45 : rgb[0] > 220;
+    }).toBe(true);
+    const bodyRgb = await page.evaluate(() => getComputedStyle(document.body).backgroundColor.match(/\d+/g).slice(0,3).map(Number));
+    expect(Math.max(...bodyRgb) - Math.min(...bodyRgb)).toBeLessThanOrEqual(4);
+    if (theme === 'Light') {
+      expect(bodyRgb[0]).toBeGreaterThan(220);
+    } else {
+      expect(bodyRgb[0]).toBeLessThan(20);
+    }
   }
   const [presetBox, shockBox, methodBox] = await Promise.all([
     page.getByRole('combobox',{name:'Study design preset',exact:true}).boundingBox(),

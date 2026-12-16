@@ -48,7 +48,7 @@ class WorkflowRequest(BaseModel):
     timing_model_id: str | None = Field(default=None, pattern=r"^timing-[0-9a-f]{20}$")
     mode: Literal["quick", "research"] = "research"
     start_date: date | None = None
-    trade_count: int = Field(default=1000, ge=80, le=20000, strict=True)
+    trade_count: int = Field(default=1000, ge=80, le=50000, strict=True)
     trading_days: int = Field(default=10, ge=4, le=40, strict=True)
     seed: int = Field(default=42, ge=0, le=2**32 - 1, strict=True)
     opening_cash_fraction: Decimal = Field(default=Decimal(".95"), ge=0, le=1)

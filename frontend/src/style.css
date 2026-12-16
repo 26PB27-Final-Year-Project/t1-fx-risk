@@ -40,7 +40,7 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 header h1 { margin: 8px 0 10px; }
 .heading-kicker { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: var(--type-caption); font-weight: 600; letter-spacing: .06em; }
 .page-description { color: var(--muted-foreground); margin: 0; }
-.run-bar { display: flex; gap: 16px; align-items: center; padding: 18px 20px; border: 1px solid var(--border); border-radius: 12px; background: linear-gradient(110deg, var(--card), color-mix(in srgb, var(--accent) 56%, var(--card))); }
+.run-bar { display: flex; gap: 16px; align-items: center; padding: 16px 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
 .run-icon, .panel-icon, .empty-icon { display: inline-flex; align-items: center; justify-content: center; padding: 12px; border-radius: var(--radius); color: var(--accent-foreground); background: var(--accent); }
 .run-bar label { flex: 1; min-width: 0; }
 label[data-slot="label"] { display: flex; flex-direction: column; align-items: stretch; gap: 8px; color: var(--foreground); font-size: var(--type-body); line-height: 1.5; }
@@ -122,7 +122,7 @@ pre { font-size: var(--type-caption); line-height: 1.75; max-height: 450px; over
 .model-identifier { font-size: var(--type-caption); color: var(--muted-foreground); margin: 0 0 22px; overflow-wrap: anywhere; }
 .panel>.table-wrap { margin-bottom: 24px; }
 .panel h3 { margin-top: 24px; margin-bottom: 12px; }
-.comparison-chart { background: linear-gradient(145deg, var(--card), color-mix(in srgb, var(--accent) 34%, var(--card))); border: 1px solid var(--border); padding: 24px; border-radius: 12px; margin-bottom: 24px; }
+.comparison-chart { background: var(--card); border: 1px solid var(--border); padding: 24px; border-radius: var(--radius); margin-bottom: 24px; }
 .comparison-chart .section-heading { margin: 0 0 26px; }
 .policy-cost-chart { width: 100%; height: 300px; aspect-ratio: auto; }
 footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; margin-top: 32px; padding-top: 22px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: var(--type-caption); }
@@ -182,7 +182,7 @@ code { font-size: var(--type-caption); color: var(--primary); }
 /* Fintech workspace identity. */
 h1, h2, h3, .brand-copy, .stat-content strong { font-family: var(--font-display); }
 h2 { letter-spacing: -.025em; }
-.brand-mark { flex-shrink: 0; border-radius: 12px; background: linear-gradient(145deg, var(--primary), color-mix(in srgb, var(--primary) 58%, #083c83)); color: var(--primary-foreground); letter-spacing: -.07em; box-shadow: 0 8px 18px color-mix(in srgb, var(--primary) 28%, transparent); }
+.brand-mark { flex-shrink: 0; border-radius: 12px; background: var(--primary); color: var(--primary-foreground); letter-spacing: -.07em; box-shadow: none; }
 .brand-copy { letter-spacing: -.035em; font-size: var(--type-lead); }
 .brand-copy>span { font-family: var(--font-body); letter-spacing: 0; }
 .workspace-sidebar-body [data-slot="sidebar-header"] { padding-block: 28px; }
@@ -193,9 +193,8 @@ h2 { letter-spacing: -.025em; }
 .topbar { height: 76px; }
 .heading-kicker { color: var(--primary); letter-spacing: .12em; font-size: var(--type-caption); }
 .heading-kicker .dot { background: var(--primary); box-shadow: 0 0 0 4px var(--accent); }
-.page-content>header { padding-bottom: 26px; border-bottom: 1px solid var(--border); position: relative; }
-.page-content>header::after { content: "MARKET INTELLIGENCE"; position: absolute; right: 0; bottom: 10px; color: var(--muted-foreground); font-family: var(--font-code); font-size: 10px; letter-spacing: .12em; }
-.page-content>header h1 { margin-block: 12px 10px; }
+.page-content>header { padding-bottom: 22px; border-bottom: 1px solid var(--border); position: relative; }
+.page-content>header h1 { margin-block: 10px 8px; }
 .page-content>header>.badge { border: 1px solid var(--border); background: var(--card); color: var(--muted-foreground); padding: 8px 12px; gap: 7px; }
 .run-bar { border-radius: 12px; box-shadow: var(--surface-shadow); }
 .run-icon { border: 1px solid color-mix(in srgb, var(--primary) 15%, transparent); }
@@ -210,12 +209,13 @@ h2 { letter-spacing: -.025em; }
 [data-slot="table-head"] { font-size: var(--type-body); font-weight: 600; letter-spacing: .025em; background: var(--muted); }
 [data-slot="table-cell"] { font-feature-settings: 'tnum'; }
 [data-slot="table-body"] [data-slot="table-row"]:hover { background: var(--accent); }
-[data-slot="button"][data-variant="default"] { background: var(--primary); color: var(--primary-foreground); border: 1px solid var(--primary); box-shadow: none; }
-[data-slot="button"][data-variant="default"]:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 88%, var(--background)); }
+[data-slot="button"][data-variant="default"],
 [data-slot="button"][data-variant="outline"],
-[data-slot="button"][data-variant="secondary"] { background: var(--secondary); color: var(--foreground); border: 1px solid var(--border); box-shadow: none; }
+[data-slot="button"][data-variant="secondary"] { background: var(--btn-bg); color: var(--btn-fg); border: 1px solid var(--btn-border); box-shadow: none; font-weight: 500; }
+[data-slot="button"][data-variant="default"]:hover:not(:disabled),
 [data-slot="button"][data-variant="outline"]:hover:not(:disabled),
-[data-slot="button"][data-variant="secondary"]:hover:not(:disabled) { background: var(--accent); color: var(--accent-foreground); border-color: color-mix(in srgb, var(--primary) 30%, var(--border)); }
+[data-slot="button"][data-variant="secondary"]:hover:not(:disabled) { background: var(--btn-hover); color: var(--btn-fg); border-color: color-mix(in srgb, var(--primary) 32%, var(--btn-border)); }
+.calendar-days [data-slot="button"][aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); font-weight: 600; }
 [data-slot="button"][data-variant="destructive"] { background: var(--destructive); color: var(--destructive-foreground); border: 1px solid var(--destructive); box-shadow: none; }
 [data-slot="button"][data-variant="ghost"]:not(.theme-control [data-slot="button"]) { background: transparent; color: var(--foreground); border: 1px solid transparent; box-shadow: none; }
 [data-slot="button"][data-variant="ghost"]:not(.theme-control [data-slot="button"]):hover:not(:disabled) { background: var(--accent); color: var(--accent-foreground); }
@@ -426,7 +426,7 @@ input { caret-color: var(--primary); }
 .page-header-actions>[data-slot="badge"] { order: -1; }
 .page-content .panel, .page-content .detail, .page-content .comparison-chart { padding: 24px; border-radius: var(--radius); }
 .page-content [data-slot="button"][data-size="default"]:not(.link), .page-content [data-slot="input"], .page-content [data-slot="select-trigger"] { min-height: 44px; }
-.experiment-fields, .budget-panel form { align-items: end; }
+.experiment-fields, .budget-panel form { align-items: start; }
 .experiment-fields>[data-slot="label"], .budget-panel form>[data-slot="label"] { min-width: 0; }
 .page-content [data-slot="select-trigger"] { width: 100%; min-width: 0; }
 .page-content [data-slot="input"] { max-width: 100%; }
@@ -448,8 +448,8 @@ input { caret-color: var(--primary); }
 .review-navigation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .export-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .export-downloads [data-slot="button"] { min-height: 44px; text-decoration: none; }
-.export-downloads [data-variant="default"] { color: var(--primary-foreground); }
-.export-downloads [data-variant="outline"] { color: var(--foreground); }
+.export-downloads [data-variant="default"],
+.export-downloads [data-variant="outline"] { color: var(--btn-fg); }
 @media(max-width:700px) { .review-toolbar { align-items: stretch; } .review-navigation { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); width: 100%; } .export-downloads { justify-content: flex-end; width: 100%; } }
 
 /* Financial columns align by magnitude; tables retain their meaning on small screens. */

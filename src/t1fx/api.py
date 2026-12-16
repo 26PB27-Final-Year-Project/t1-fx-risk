@@ -2,13 +2,16 @@
 
 import os
 import uuid
+from collections import OrderedDict, defaultdict
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -103,6 +106,7 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
         if host.strip()
     ] or ["localhost", "127.0.0.1", "[::1]", "testserver"]
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
@@ -285,66 +289,84 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
     def get_run(run_id: str):
         return store.manifest(run_id)
 
-    def trade_rows(run_id):
+    trade_cache: OrderedDict[str, tuple[list[TradeView], dict[str, TradeView]]] = OrderedDict()
+    trade_cache_lock = Lock()
+
+    def _trade_index(run_id: str) -> tuple[list[TradeView], dict[str, TradeView]]:
+        manifest = store.manifest(run_id)
+        with trade_cache_lock:
+            cached = trade_cache.get(run_id)
+            if cached is not None:
+                trade_cache.move_to_end(run_id)
+                return cached
         scenario = store.read(run_id, "scenario.json")
-        as_of = datetime.fromisoformat(store.manifest(run_id)["decision_at"])
+        as_of = datetime.fromisoformat(manifest["decision_at"])
         trades = {t["trade_id"]: t for t in scenario["trades"]}
         scores = {p["trade_id"]: p for p in store.read(run_id, "predictions.json")}
         # Index observable legs once instead of scanning all legs for every trade.
-        from collections import defaultdict
-
         trade_legs, pool_legs = defaultdict(list), defaultdict(list)
+
+        def format_leg(leg, buy_currency):
+            return {
+                "sell_currency": leg["sell_currency"],
+                "sell_amount": str(whole(leg["sell_amount_minor"], leg["sell_currency"])),
+                "buy_currency": buy_currency,
+                "buy_amount": str(whole(leg["buy_amount_minor"], buy_currency)),
+                "pricing": leg.get("pricing"),
+            }
+
         for leg in scenario["fx_legs"]:
             if (
                 datetime.fromisoformat(leg["available_at"]) > as_of
                 or datetime.fromisoformat(leg["booked_at"]) > as_of
             ):
                 continue
+            buy_currency = leg["bucket"]["currency"]
+            formatted = format_leg(leg, buy_currency)
             if leg.get("trade_id"):
-                trade_legs[leg["trade_id"]].append(leg)
+                trade_legs[leg["trade_id"]].append(formatted)
             else:
-                pool_legs[(leg["bucket"]["cash_pool_id"], leg["bucket"]["currency"])].append(leg)
+                pool_legs[(leg["bucket"]["cash_pool_id"], buy_currency)].append(formatted)
         result = []
+        by_id: dict[str, TradeView] = {}
         for snapshot in store.read(run_id, "snapshots.json"):
             trade = trades[snapshot["trade_id"]]
             currency = snapshot["bucket"]["currency"]
-            result.append(
-                TradeView(
-                    **trade_labels(trade),
-                    fx_conversions=[
-                        {
-                            "sell_currency": leg["sell_currency"],
-                            "sell_amount": str(
-                                whole(leg["sell_amount_minor"], leg["sell_currency"])
-                            ),
-                            "buy_currency": currency,
-                            "buy_amount": str(whole(leg["buy_amount_minor"], currency)),
-                            "pricing": leg.get("pricing"),
-                        }
-                        for leg in trade_legs[trade["trade_id"]]
-                        + pool_legs[(trade["bucket"]["cash_pool_id"], currency)]
-                    ],
-                    trade_id=trade["trade_id"],
-                    counterparty_id=trade["counterparty_id"],
-                    cash_pool_id=snapshot["bucket"]["cash_pool_id"],
-                    currency=currency,
-                    settlement_amount=str(whole(trade["settlement_amount_minor"], currency)),
-                    remaining_obligation=str(
-                        whole(snapshot["remaining_obligation_minor"], currency)
-                    ),
-                    observed_pool_cash=str(whole(snapshot["pool_usable_minor"], currency)),
-                    instruction_state=snapshot["instruction_state"],
-                    ssi_status=snapshot["ssi_status"],
-                    observed_settled=snapshot["observed_settled"],
-                    executed_at=trade["executed_at"],
-                    deadline_at=snapshot["horizon_at"],
-                    minutes_to_deadline=snapshot["minutes_to_settlement_deadline"],
-                    side=trade.get("side", "BUY"),
-                    security_quantity=trade.get("security_quantity", 100),
-                    prediction=scores[trade["trade_id"]],
-                )
+            pool_id = snapshot["bucket"]["cash_pool_id"]
+            item = TradeView(
+                **trade_labels(trade),
+                fx_conversions=[
+                    *trade_legs.get(trade["trade_id"], ()),
+                    *pool_legs.get((pool_id, currency), ()),
+                ],
+                trade_id=trade["trade_id"],
+                counterparty_id=trade["counterparty_id"],
+                cash_pool_id=pool_id,
+                currency=currency,
+                settlement_amount=str(whole(trade["settlement_amount_minor"], currency)),
+                remaining_obligation=str(whole(snapshot["remaining_obligation_minor"], currency)),
+                observed_pool_cash=str(whole(snapshot["pool_usable_minor"], currency)),
+                instruction_state=snapshot["instruction_state"],
+                ssi_status=snapshot["ssi_status"],
+                observed_settled=snapshot["observed_settled"],
+                executed_at=trade["executed_at"],
+                deadline_at=snapshot["horizon_at"],
+                minutes_to_deadline=snapshot["minutes_to_settlement_deadline"],
+                side=trade.get("side", "BUY"),
+                security_quantity=trade.get("security_quantity", 100),
+                prediction=scores[trade["trade_id"]],
             )
-        return result
+            result.append(item)
+            by_id[item.trade_id] = item
+        with trade_cache_lock:
+            trade_cache[run_id] = (result, by_id)
+            trade_cache.move_to_end(run_id)
+            while len(trade_cache) > 4:
+                trade_cache.popitem(last=False)
+        return result, by_id
+
+    def trade_rows(run_id):
+        return _trade_index(run_id)[0]
 
     @app.get("/api/v1/runs/{run_id}/trades", response_model=TradePage)
     def list_trades(
@@ -420,7 +442,7 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
     @app.get("/api/v1/runs/{run_id}/trades/{trade_id}", response_model=TradeDetail)
     def get_trade(run_id: str, trade_id: str):
         manifest = store.manifest(run_id)
-        row = next((row for row in trade_rows(run_id) if row.trade_id == trade_id), None)
+        row = _trade_index(run_id)[1].get(trade_id)
         if row is None:
             raise HTTPException(404, "Trade not found at this decision time.")
         as_of = datetime.fromisoformat(manifest["decision_at"])

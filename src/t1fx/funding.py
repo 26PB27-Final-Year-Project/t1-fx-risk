@@ -200,7 +200,7 @@ def fixed_percentage(problem: FundingProblem, fraction: Decimal) -> FundingPlan:
 def optimize(problem: FundingProblem, *, policy_id: str = "scenario-lp-v1") -> FundingPlan:
     import numpy as np
     from scipy.optimize import linprog
-    from scipy.sparse import lil_matrix
+    from scipy.sparse import coo_matrix
 
     n, scenarios = len(problem.requirements), len(problem.probabilities)
     if not n:
@@ -210,29 +210,50 @@ def optimize(problem: FundingProblem, *, policy_id: str = "scenario-lp-v1") -> F
         raise ValueError(
             "Funding problem exceeds 250,000 pool/scenario combinations; reduce scenario count or cash pools"
         )
-    objective = np.zeros(n + n * scenarios)
-    constraints = lil_matrix((n * scenarios + 1, len(objective)), dtype=float)
-    rhs = np.zeros(n * scenarios + 1)
+    probs = np.fromiter((float(p) for p in problem.probabilities), dtype=float, count=scenarios)
+    total_vars = n + n * scenarios
+    total_rows = n * scenarios + 1
+    objective = np.zeros(total_vars)
+    rhs = np.zeros(total_rows)
     bounds = []
+    # Exact nonzeros: 2 per scenario row + n in the budget row.
+    nnz = 2 * n * scenarios + n
+    row_idx = np.empty(nnz, dtype=np.int32)
+    col_idx = np.empty(nnz, dtype=np.int32)
+    data = np.empty(nnz, dtype=float)
+    row_range = np.arange(scenarios, dtype=np.int32)
+    cursor = 0
     for b, requirement in enumerate(problem.requirements):
         value = float(requirement.base_per_currency)
         objective[b] = value * float(requirement.holding_coefficient)
-        constraints[-1, b] = value
         bounds.append((0, float(whole(_capacity(requirement), requirement.bucket.currency))))
-        for w, probability in enumerate(problem.probabilities):
-            row = b * scenarios + w
-            shortfall_index = n + row
-            objective[shortfall_index] = value * float(
-                requirement.shortfall_coefficient * probability
-            )
-            constraints[row, b] = -1
-            constraints[row, shortfall_index] = -1
-            rhs[row] = -float(
-                whole(requirement.scenario_amounts_minor[w], requirement.bucket.currency)
-            )
+        start = b * scenarios
+        objective[n + start : n + start + scenarios] = (
+            value * float(requirement.shortfall_coefficient) * probs
+        )
+        exponent = -CURRENCY_EXPONENT[requirement.bucket.currency]
+        scale = 10.0**exponent
+        rhs[start : start + scenarios] = -np.fromiter(
+            (m * scale for m in requirement.scenario_amounts_minor), dtype=float, count=scenarios
+        )
+        rows_b = start + row_range
+        end = cursor + scenarios
+        row_idx[cursor:end] = rows_b
+        col_idx[cursor:end] = b
+        data[cursor:end] = -1.0
+        cursor = end
+        end = cursor + scenarios
+        row_idx[cursor:end] = rows_b
+        col_idx[cursor:end] = n + rows_b
+        data[cursor:end] = -1.0
+        cursor = end
+        row_idx[cursor] = n * scenarios
+        col_idx[cursor] = b
+        data[cursor] = value
+        cursor += 1
     bounds.extend([(0, None)] * (n * scenarios))
     rhs[-1] = float(whole(problem.budget_minor, problem.base_currency))
-    constraints = constraints.tocsr()
+    constraints = coo_matrix((data, (row_idx, col_idx)), shape=(total_rows, total_vars)).tocsr()
     try:
         result = linprog(objective, A_ub=constraints, b_ub=rhs, bounds=bounds, method="highs")
         if not result.success or not np.isfinite(result.x).all():
@@ -331,10 +352,21 @@ def deterministic_requirements(
         raise ValueError("Duplicate FX forecast would double-count a receipt")
     if any(leg.available_at > as_of or leg.booked_at > as_of for leg in visible_fx):
         raise ValueError("Future FX contracts are not observable")
+    rows_by_key: dict[str, list[Snapshot]] = {}
+    buckets_by_key: dict[str, Bucket] = {}
+    for s in snapshots:
+        if s.remaining_obligation_minor and s.horizon_at > as_of:
+            key = s.bucket.key
+            buckets_by_key[key] = s.bucket
+            rows_by_key.setdefault(key, []).append(s)
+    fx_by_key: dict[str, list[FXLeg]] = {}
+    for leg in visible_fx:
+        if leg.fx_leg_id not in credited_leg_ids:
+            fx_by_key.setdefault(leg.bucket.key, []).append(leg)
     requirements = []
-    active = [s for s in snapshots if s.remaining_obligation_minor and s.horizon_at > as_of]
-    for bucket in sorted({s.bucket for s in active}, key=lambda b: b.key):
-        rows = [s for s in active if s.bucket == bucket]
+    for key in sorted(buckets_by_key):
+        bucket = buckets_by_key[key]
+        rows = rows_by_key[key]
         balances = {s.pool_usable_minor for s in rows}
         if len(balances) != 1:
             raise ValueError("Inconsistent pool balances at one decision time")
@@ -342,12 +374,8 @@ def deterministic_requirements(
         peak = max(0, running)
         movements = [(s.horizon_at, 1, s.trade_id, s.remaining_obligation_minor) for s in rows]
         latest = max(s.horizon_at for s in rows)
-        for leg in visible_fx:
-            if (
-                leg.bucket == bucket
-                and leg.fx_leg_id not in credited_leg_ids
-                and as_of < leg.expected_credit_at <= latest
-            ):
+        for leg in fx_by_key.get(key, ()):
+            if as_of < leg.expected_credit_at <= latest:
                 movements.append((leg.expected_credit_at, 0, leg.fx_leg_id, -leg.buy_amount_minor))
         for _, _, _, movement in sorted(movements):
             running += movement
@@ -402,42 +430,65 @@ def scenario_requirements(
     )
     if not arrivals or len(arrivals) != len(probabilities):
         raise ValueError("One weight is required for each arrival scenario")
-    pending = {leg.fx_leg_id for leg in visible_fx if leg.fx_leg_id not in credited_leg_ids}
-    paths = []
+    pending_legs = [leg for leg in visible_fx if leg.fx_leg_id not in credited_leg_ids]
+    pending = {leg.fx_leg_id for leg in pending_legs}
+    rows_by_key: dict[str, list[Snapshot]] = {}
+    for s in snapshots:
+        if s.remaining_obligation_minor and s.horizon_at > as_of:
+            rows_by_key.setdefault(s.bucket.key, []).append(s)
+    fx_by_key: dict[str, list[FXLeg]] = {}
+    for leg in pending_legs:
+        fx_by_key.setdefault(leg.bucket.key, []).append(leg)
+    # Pre-sort invariant trade obligation movements once per pool instead of rebuilding across draws.
+    bucket_contexts = []
+    for req in baseline.requirements:
+        key = req.bucket.key
+        rows = rows_by_key[key]
+        opening_running = -max(0, rows[0].pool_usable_minor)
+        latest = max(s.horizon_at for s in rows)
+        trade_movements = sorted(
+            (s.horizon_at, 1, s.trade_id, s.remaining_obligation_minor) for s in rows
+        )
+        bucket_legs = tuple((leg.fx_leg_id, -leg.buy_amount_minor) for leg in fx_by_key.get(key, ()))
+        bucket_contexts.append((opening_running, latest, trade_movements, bucket_legs))
+    amounts_by_bucket: list[list[int]] = [[] for _ in baseline.requirements]
     for draw in arrivals:
-        if set(draw) != pending:
+        if draw.keys() != pending:
             raise ValueError(
                 "Arrival scenario must contain every uncredited visible leg exactly once"
             )
-        if any(t is not None and (t.tzinfo is None or t <= as_of) for t in draw.values()):
-            raise ValueError("Forecast arrivals must follow decision time")
-        legs = tuple(
-            leg.model_copy(update={"expected_credit_at": draw[leg.fx_leg_id]})
-            for leg in visible_fx
-            if leg.fx_leg_id in draw and draw[leg.fx_leg_id] is not None
+        for t in draw.values():
+            if t is not None and (t.tzinfo is None or t <= as_of):
+                raise ValueError("Forecast arrivals must follow decision time")
+        for b_idx, (opening_running, latest, trade_movements, bucket_legs) in enumerate(
+            bucket_contexts
+        ):
+            running = opening_running
+            peak = max(0, running)
+            if bucket_legs:
+                fx_movements = [
+                    (arrival_at, 0, leg_id, neg_amount)
+                    for leg_id, neg_amount in bucket_legs
+                    if (arrival_at := draw[leg_id]) is not None and as_of < arrival_at <= latest
+                ]
+                movements = (
+                    sorted(trade_movements + fx_movements) if fx_movements else trade_movements
+                )
+            else:
+                movements = trade_movements
+            for _, _, _, movement in movements:
+                running += movement
+                peak = max(peak, running)
+            amounts_by_bucket[b_idx].append(peak)
+    requirements = [
+        requirement.model_copy(
+            update={
+                "scenario_amounts_minor": (amounts := tuple(amounts_by_bucket[index])),
+                "cap_minor": max(amounts),
+            }
         )
-        paths.append(
-            deterministic_requirements(
-                snapshots,
-                legs,
-                credited_leg_ids,
-                as_of,
-                budget_minor,
-                base_rates,
-                base_currency,
-            )
-        )
-    requirements = []
-    for index, requirement in enumerate(baseline.requirements):
-        amounts = tuple(path.requirements[index].scenario_amounts_minor[0] for path in paths)
-        requirements.append(
-            requirement.model_copy(
-                update={
-                    "scenario_amounts_minor": amounts,
-                    "cap_minor": max(amounts),
-                }
-            )
-        )
+        for index, requirement in enumerate(baseline.requirements)
+    ]
     return FundingProblem(
         base_currency=base_currency,
         budget_minor=budget_minor,

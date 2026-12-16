@@ -31,7 +31,11 @@ def usd_minor(value: str) -> int:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="t1fx", description="T+1 FX settlement research engine")
-    parser.add_argument("--artifacts", type=Path, default=Path("artifacts"))
+    parser.add_argument(
+        "--artifacts",
+        type=Path,
+        default=Path(os.environ.get("T1FX_ARTIFACT_ROOT", "artifacts")),
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     demo = sub.add_parser("demo", help="Replay 50 synthetic trades with four funding policies")
     demo.add_argument(

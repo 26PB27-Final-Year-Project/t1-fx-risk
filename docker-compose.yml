@@ -1,0 +1,19 @@
+services:
+  t1fx:
+    build: .
+    container_name: t1fx-engine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      T1FX_HOST: "0.0.0.0"
+      T1FX_PORT: "8000"
+      T1FX_PROXY_HEADERS: "1"
+      T1FX_ALLOWED_HOSTS: "${T1FX_ALLOWED_HOSTS:-localhost,127.0.0.1}"
+      T1FX_ARTIFACT_ROOT: "/app/artifacts"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes:
+      - ./artifacts:/app/artifacts
+    mem_limit: 10g
+    cpus: "2.0"

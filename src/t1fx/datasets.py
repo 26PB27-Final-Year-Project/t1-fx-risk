@@ -132,22 +132,39 @@ def _validate_table_relations(tables):
 
 def build_tables(config: GenerationConfig):
     tables = {name: [] for name in TABLES}
+    column_names = {
+        name: tuple(column.name for column in contract.columns) for name, contract in TABLES.items()
+    }
     scenarios = {}
     for generated in generate_dataset(config):
         scenario = generated.scenario
         result = simulate(scenario)
-        base = {
-            "schema_version": "1.0",
-            "scenario_id": scenario.scenario_id,
-            "split": generated.split,
-        }
+        schema_version = "1.0"
+        scenario_id = scenario.scenario_id
+        split = generated.split
 
-        def append(name, row, base=base):
+        def append(
+            name,
+            row,
+            *,
+            _sv=schema_version,
+            _sid=scenario_id,
+            _sp=split,
+            _cols=column_names,
+            _tables=tables,
+        ):
             # Select declared columns; generator truth never enters public schemas.
-            values = {**row, **base}
-            tables[name].append(
-                {column.name: values[column.name] for column in TABLES[name].columns}
-            )
+            out = {}
+            for col in _cols[name]:
+                if col == "schema_version":
+                    out[col] = _sv
+                elif col == "scenario_id":
+                    out[col] = _sid
+                elif col == "split":
+                    out[col] = _sp
+                else:
+                    out[col] = row[col]
+            _tables[name].append(out)
 
         for trade in scenario.trades:
             append("trades", flatten(trade))
@@ -232,7 +249,7 @@ def catalog_metadata(config: dict, report: dict, scenarios: dict, tables: dict) 
 
 
 def publish_dataset(
-    root, tables, scenarios, config, report, provenance, output_format="auto"
+    root, tables, scenarios, config, report, provenance, output_format="auto", *, normalized=False
 ) -> dict:
     if output_format not in {"auto", "json", "both"}:
         raise ValueError("Dataset format must be auto, json, or both")
@@ -241,7 +258,8 @@ def publish_dataset(
     if parquet and not available:
         raise RuntimeError("PyArrow is unavailable. Install .[parquet], or select --format json")
     schemas = {name: contract.description() for name, contract in TABLES.items()}
-    table_hashes = {name: digest(rows) for name, rows in tables.items()}
+    table_bytes = {name: canonical_bytes(rows) for name, rows in tables.items()}
+    table_hashes = {name: hashlib.sha256(raw).hexdigest() for name, raw in table_bytes.items()}
     identity = {
         "config_hash": digest(config),
         "schema_hash": digest(schemas),
@@ -256,15 +274,17 @@ def publish_dataset(
     target = _directory(root, dataset_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
+        table_bytes.clear()
         return validate_dataset(root, dataset_id)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=target.parent))
     files, table_entries = {}, {}
 
-    def json_file(name, value):
+    def json_file(name, value, *, raw: bytes | None = None):
         path = staging / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(canonical_bytes(value))
-        files[name] = _hash_file(path)
+        payload = canonical_bytes(value) if raw is None else raw
+        path.write_bytes(payload)
+        files[name] = hashlib.sha256(payload).hexdigest()
 
     try:
         json_file("resolved_config.json", config)
@@ -275,7 +295,9 @@ def publish_dataset(
         for name, contract in TABLES.items():
             directory = "simulation_truth" if contract.private else "tables"
             filename = f"{directory}/{name}.json"
-            json_file(filename, tables[name])
+            raw = table_bytes.pop(name)
+            json_file(filename, None, raw=raw)
+            files[filename] = table_hashes[name]
             table_entries[name] = {
                 "rows": len(tables[name]),
                 "canonical_sha256": table_hashes[name],
@@ -284,9 +306,11 @@ def publish_dataset(
             }
             if parquet:
                 parquet_name = f"{directory}/{name}.parquet"
-                write_parquet(staging / parquet_name, contract, tables[name])
+                write_parquet(staging / parquet_name, contract, tables[name], normalized=normalized)
                 # Check the actual round trip before publishing an immutable release.
-                if digest(read_parquet(staging / parquet_name, contract)) != table_hashes[name]:
+                if not contract.same_normalized(
+                    tables[name], read_parquet(staging / parquet_name, contract)
+                ):
                     raise ValueError(f"Parquet round trip changed {name}")
                 files[parquet_name] = _hash_file(staging / parquet_name)
                 table_entries[name]["parquet"] = parquet_name
@@ -346,6 +370,16 @@ def publish_dataset(
             if not target.exists():
                 raise
             return validate_dataset(root, dataset_id)
+        cache_key = (
+            str(target.resolve()),
+            digest(manifest),
+            tuple(sorted(f"{scenario_id}.json" for scenario_id in scenarios)),
+        )
+        with _VALIDATED_LOCK:
+            _VALIDATED[cache_key] = True
+            _VALIDATED.move_to_end(cache_key)
+            while len(_VALIDATED) > 64:
+                _VALIDATED.popitem(last=False)
         return manifest
     finally:
         if staging.exists():
@@ -522,7 +556,14 @@ def generate_release(config: GenerationConfig, root: Path, output_format="auto")
         "pydantic": importlib.metadata.version("pydantic"),
     }
     return publish_dataset(
-        root, tables, scenarios, config.model_dump(mode="json"), report, provenance, output_format
+        root,
+        tables,
+        scenarios,
+        config.model_dump(mode="json"),
+        report,
+        provenance,
+        output_format,
+        normalized=True,
     )
 
 

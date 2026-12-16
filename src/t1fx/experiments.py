@@ -135,9 +135,13 @@ def run_experiment(
                 ensure_timing_compatible(root, timing_model_id, scenario)
             scenarios.append((dataset_id, scenario))
     for dataset_id, scenario in scenarios:
+        legs_by_trade: dict[str, list] = defaultdict(list)
+        for leg in scenario.fx_legs:
+            if leg.trade_id is not None:
+                legs_by_trade[leg.trade_id].append(leg)
         for trade in scenario.trades:
             record = trade.model_dump(mode="json")
-            legs = [leg for leg in scenario.fx_legs if leg.trade_id == trade.trade_id]
+            legs = legs_by_trade.get(trade.trade_id, ())
             trades_export.append(
                 {
                     "dataset_id": dataset_id,

@@ -12,11 +12,11 @@ A local research application that explains why securities trades miss payment de
 
 ## Key features
 
-- **Chronologically separated synthetic datasets:** Generates `train`, `tuning`, `calibration`, and `test` partitions with maturity recovery gaps, SHA-256 content checksums, JSON tables, and optional Parquet exports.
-- **Multi-currency calendars and FX routes:** Settles in USD with EUR, CAD, GBP, JPY, and INR funding routes, versioned 2026–2028 holiday snapshots, and selectable timing/calendar presets (`standard` vs. `near-deadline`, `global-2026-2027` vs. `global-2026-2027-ccil`).
-- **Frozen risk and FX timing models:** Trains rule, logistic, and XGBoost settlement-risk models (with reliability calibration and SHAP raw log-odds explanations) alongside FX receipt timing models (`empirical-route-survival-v1`, `calibrated-route-timing-v1`, and `fitted-timing-dependence-v1`).
-- **Funding optimizer and replay:** Compares fixed-reserve baselines (`fixed-0`, `fixed-0.5`, `fixed-1`), `deterministic-lp-v1`, and `scenario-lp-v1`, with opt-in `inventory-v1` securities settlement (shortages, partial fills, netting) and opt-in rolling multi-day treasury replay.
-- **Interactive React dashboard and research tooling:** Includes paired multi-seed/multi-budget research studies with pre-registered hypotheses and 95% confidence intervals, external observation validation, durable SQLite job execution, workspace backup/restore, and JSON/CSV exports.
+- **Chronologically separated synthetic datasets:** Generates `train`, `tuning`, `calibration`, and `test` partitions (up to **50,000 trades** in the interactive dashboard and **100,000 trades** via the CLI) with maturity recovery gaps, SHA-256 content checksums, JSON tables, and optional Parquet exports.
+- **Multi-currency calendars and FX routes:** Settles in USD with EUR, CAD, GBP, JPY, and INR funding routes, versioned 2026–2028 holiday snapshots, and selectable timing/calendar presets (`standard` vs. `near-deadline` vs. `paper-study`, `global-2026-2027` vs. `global-2026-2027-ccil`).
+- **Frozen risk and FX timing models:** Trains rule, logistic, and XGBoost settlement-risk models (with reliability calibration and SHAP raw log-odds explanations) alongside binary-search indexed FX receipt timing models (`empirical-route-survival-v1`, `calibrated-route-timing-v1`, and `fitted-timing-dependence-v1`).
+- **Funding optimizer and replay:** Compares fixed-reserve baselines (`fixed-0`, `fixed-0.5`, `fixed-1`), `deterministic-lp-v1`, and `scenario-lp-v1`, with selectable bridge repayment policies, opt-in `inventory-v1` securities settlement (shortages, partial fills, netting), and opt-in rolling multi-day treasury replay.
+- **Interactive React dashboard and research tooling:** Includes paired multi-seed/multi-budget research studies with pre-registered hypotheses and 95% confidence intervals, external observation validation, GZip-compressed API responses, durable SQLite job execution, workspace backup/restore, and JSON/CSV exports.
 
 ## Quick start
 
@@ -119,7 +119,7 @@ Benchmark dataset loading and optional training memory/duration (retrieve `DATAS
 uv run --no-sync python -m t1fx.cli benchmark --dataset DATASET_ID --output benchmark.json --profile-training
 ```
 
-See [20,000-trade capacity measurements](docs/performance-evidence.md) and [release status](docs/delivery-status.md).
+See [20,000–50,000-trade capacity measurements](docs/performance-evidence.md) and [release status](docs/delivery-status.md).
 
 ## CLI, configuration, and Makefile
 
@@ -135,7 +135,7 @@ The package exposes `python -m t1fx.cli` (and the `t1fx` console script) with `-
 | `write-external-example` / `evaluate-external` | Export an example observation payload or score external observations |
 | `benchmark` / `workspace` | Measure read/training latency or manage backups and archives |
 
-Environment variables for `start` and `serve`: `T1FX_HOST` (default `127.0.0.1`), `T1FX_PORT` (default `8000`), and `T1FX_PROXY_HEADERS=1` (trust reverse-proxy headers).
+Environment variables for `start` and `serve`: `T1FX_HOST` (default `127.0.0.1`), `T1FX_PORT` (default `8000`), `T1FX_PROXY_HEADERS=1` (trust reverse-proxy headers), `T1FX_ALLOWED_HOSTS` (comma-separated `Host` allowlist, default `localhost,127.0.0.1,[::1],testserver`), and `T1FX_ARTIFACT_ROOT` (default `artifacts`).
 
 Convenience [Makefile](Makefile) targets (`PYTHON ?= .venv/bin/python`): `setup`, `test`, `demo`, `smoke`, `train`, `serve`, `worker`, `dashboard`, `browser-test`, `fixture`, `check`.
 
@@ -147,7 +147,8 @@ API OpenAPI docs: **http://127.0.0.1:8000/docs** · Worker health: `GET /api/v1/
 | --- | --- |
 | `src/t1fx/` | FastAPI server, SQLite job worker, data generation, ML/timing models, simulator, and LP optimizer |
 | `frontend/src/` | React + TypeScript dashboard, shadcn/Radix UI primitives, and Recharts visualizations |
-| `configs/` | Generation presets (`smoke.json`, `near-deadline.json`) and scenario fixtures (`three-trades.json`) |
+| `deploy/` | Oracle Cloud Ubuntu ARM64 setup script, systemd service, Caddy/Nginx configs, and env template |
+| `configs/` | Generation presets (`smoke.json`, `near-deadline.json`, `paper-study.json`) and fixtures |
 | `scripts/` | Reproducible boundary, OOD, stress, and release verification scripts |
 | `tests/` | Python unit and integration test suite (`pytest`) |
 | `frontend/e2e/` | Playwright end-to-end browser tests (`chromium`, `firefox`, `webkit`) |
@@ -194,19 +195,39 @@ uv run --no-sync python -m t1fx.cli worker
 - [Funding optimization](docs/funding.md)
 - [Verification](docs/verification.md)
 
+## Deploying on Oracle Cloud Free Tier (ARM64 Ubuntu)
+
+The stack supports Linux `aarch64` (`arm64`) natively and is tuned for an **Oracle Cloud Always Free Ampere A1 VM (2 OCPU, 12 GB RAM, Ubuntu 22.04/24.04)**. Running one API process alongside one sequential SQLite job worker keeps peak memory around ~3.1 GiB at the 50,000-trade UI limit, leaving comfortable headroom inside 12 GB RAM.
+
+### Option A: Native systemd setup on Ubuntu
+
+On the VM (inside the cloned repository):
+
+```sh
+PUBLIC_HOST="your-domain.example.com" ./deploy/oracle-ubuntu-setup.sh
+```
+
+The script installs OpenMP (`libgomp1`), Node.js 22, `uv`, creates a 4 GiB swap safety file if missing, syncs the locked Python 3.11 environment (`--extra ml --extra parquet`), builds the frontend into `src/t1fx/dashboard/`, writes `/etc/t1fx/t1fx.env` (with `OMP_NUM_THREADS=1` / `OPENBLAS_NUM_THREADS=1` and `MemoryMax=10G`), and starts the [systemd service](deploy/t1fx.service).
+
+Put [Caddy](deploy/Caddyfile) (recommended, automatic HTTPS) or [Nginx](deploy/nginx.conf) in front of `127.0.0.1:8000` with 300s proxy timeouts, and update `T1FX_ALLOWED_HOSTS` in `/etc/t1fx/t1fx.env` (see [deploy/t1fx.env.example](deploy/t1fx.env.example)):
+
+```sh
+sudo systemctl restart t1fx
+```
+
+> **Oracle Cloud firewall note:** Open TCP ports `80` and `443` both in your **OCI VCN Security List / Network Security Group** and inside the Ubuntu instance firewall (`ufw` / default Oracle `iptables` `REJECT` rules) so external HTTPS/HTTP traffic reaches Caddy or Nginx.
+
+### Option B: Multi-arch Docker Compose
+
+```sh
+T1FX_ALLOWED_HOSTS="your-domain.example.com,localhost,127.0.0.1" docker compose up -d --build
+```
+
+The [Dockerfile](Dockerfile) builds on `linux/arm64` and `linux/amd64`, compiles the React dashboard, installs locked Python dependencies, and persists state in `./artifacts` with a `10g` container memory cap. Point Caddy or Nginx at `127.0.0.1:8000`.
+
 ## Scope and limitations
 
-This is a single-operator local research tool. Job cancellation waits for the active training or solver stage to finish. Multi-user authentication, distributed execution, and live trading/real-bank validation are outside its current scope.
-
-## Contributing and reporting problems
-
-Open an issue with the action attempted, expected vs. actual behavior, operating system, and relevant error output. Include the configuration and seed for reproducibility, and remove any sensitive information before sharing logs or exports.
-
-For code changes:
-1. Create a focused branch and add tests for changed behavior.
-2. Preserve chronological partition isolation, cash/securities conservation invariants, and immutable artifact checksums.
-3. Do not commit generated artifacts, datasets, model bundles, or local environment files.
-4. Run `pytest`, `ruff check`, frontend build, and Playwright checks before opening a pull request.
+This is a single-operator research tool. Job cancellation waits for the active training or solver stage to finish. Multi-user authentication, distributed execution, and live trading/real-bank validation are outside its current scope.
 
 ## License
 

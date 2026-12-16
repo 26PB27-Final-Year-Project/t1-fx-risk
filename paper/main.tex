@@ -1,0 +1,667 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{mathptmx}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{needspace}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+
+\graphicspath{{figures/}}
+
+% Informal shorthand used throughout.
+\newcommand{\USD}{\mathrm{USD}}
+\newcommand{\eg}{e.g.,}
+\newcommand{\ie}{i.e.,}
+
+\begin{document}
+
+\title{Scenario-Based Reserve Allocation for T+1 FX Settlement Risk:\\
+A Reproducible Simulation Study}
+
+\author{%
+\IEEEauthorblockN{1\textsuperscript{st} Umashankar R}
+\IEEEauthorblockA{\textit{Dept. of Computer Science \& Eng.}\\
+\textit{Faculty of Engineering and Technology}\\
+\textit{M. S. Ramaiah University}\\
+\textit{of Applied Sciences}\\
+Bengaluru, India\\
+\{author e-mail address\}}
+\and
+\IEEEauthorblockN{2\textsuperscript{nd} Shuchi Makhija}
+\IEEEauthorblockA{\textit{Dept. of Computer Science \& Eng.}\\
+\textit{Faculty of Engineering and Technology}\\
+\textit{M. S. Ramaiah University}\\
+\textit{of Applied Sciences}\\
+Bengaluru, India\\
+\{author e-mail address\}}
+\and
+\IEEEauthorblockN{3\textsuperscript{rd} Vaishnavi Hegde}
+\IEEEauthorblockA{\textit{Dept. of Computer Science \& Eng.}\\
+\textit{Faculty of Engineering and Technology}\\
+\textit{M. S. Ramaiah University}\\
+\textit{of Applied Sciences}\\
+Bengaluru, India\\
+\{author e-mail address\}}
+\and
+\IEEEauthorblockN{4\textsuperscript{th} M Kishan Sai}
+\IEEEauthorblockA{\textit{Dept. of Computer Science \& Eng.}\\
+\textit{Faculty of Engineering and Technology}\\
+\textit{M. S. Ramaiah University}\\
+\textit{of Applied Sciences}\\
+Bengaluru, India\\
+\{author e-mail address\}}
+\and
+\IEEEauthorblockN{Dr. J. T. Thirukrishna\\\textit{(Guide)}}
+\IEEEauthorblockA{\textit{Dept. of Computer Science \& Eng.}\\
+\textit{Faculty of Engineering and Technology}\\
+\textit{M. S. Ramaiah University}\\
+\textit{of Applied Sciences}\\
+Bengaluru, India\\
+\{guide e-mail address\}}
+}
+
+\maketitle
+
+\begin{abstract}
+Settlement of securities trades on a T+1 cycle leaves little time for the currency
+leg that funds the purchase. When an FX receipt arrives late, the payment can miss
+its deadline, and firms respond by holding precautionary liquidity that is not free.
+We ask whether a scenario-based linear program (LP) can allocate a fixed USD reserve
+budget across currency pools better than fixed fractional reserves. We build a
+reproducible simulation framework that couples a synthetic T+1 market with
+maturity-separated chronological partitions, calibrated settlement-risk models, an
+FX route-timing model, deterministic and scenario LPs, a conserved-ledger replay
+simulator, and a declared-before-run paired statistical protocol. On three
+3{,}000-trade corpora (15 held-out synthetic episodes, 100 arrival scenarios per
+episode), the scenario LP lowers mean replay cost relative to a no-reserve policy by
+13.2\%, 20.4\%, and 34.6\% at USD~30k, 100k, and 250k budgets; the paired 95\%
+confidence intervals exclude zero (e.g., USD~65.17 [40.28, 95.93] at USD~250k).
+However, its advantage over a simple half-budget reserve rule is not statistically
+established (USD~7.18--10.77; intervals include zero; sign-flip
+$p=0.12$--$0.28$), and the deterministic LP collapses to no reserve because on-time
+forecasts imply no deficit. Risk prediction reaches ROC-AUC~0.870, but lifecycle
+features dominate, and three FX timing models yield indistinguishable decisions. All
+evidence is synthetic. The contribution is the open protocol and the qualified
+findings, not evidence of real-world efficacy.
+\end{abstract}
+
+\begin{IEEEkeywords}
+calibration, FX funding, liquidity risk, reproducible research, scenario
+optimization, stochastic programming, T+1 settlement.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+The U.S. securities market shortened its standard settlement cycle to T+1 in
+May~2024~\cite{sec2023t1}, following a global trend toward faster settlement. Other
+jurisdictions have introduced settlement-discipline regimes with cash penalties for
+fails~\cite{eu2014csdr}, and market infrastructures are expected to manage intraday
+liquidity explicitly~\cite{bcbs2013intraday,cpmi2012pfmi}. A T+1 cycle compresses the
+window in which a firm must convert a foreign-currency balance into the settlement
+currency. If the conversion receipt arrives after the payment deadline, the trade
+fails, triggering late charges, buy-ins, and reputational cost.
+
+Operationally, the decision is made before the market opens. Treasury knows its
+opening balances, the obligations due that day, and a forecast of FX receipts, but not
+the actual arrival times. It can reserve cash in each currency pool, but reserves have
+an opportunity cost. Practitioners therefore rely on simple rules---hold zero, hold a
+fraction of the peak obligation, or hold the full peak---or on deterministic
+optimization that trusts a single forecast. Whether a scenario-based allocation is
+worth its additional complexity is an empirical question that is difficult to answer
+publicly, because settlement and FX-arrival data are proprietary.
+
+This paper studies that question in a controlled, fully reproducible simulation. We
+do not propose a new solver. Instead we contribute an end-to-end benchmark and a
+protocol that isolates where any gain comes from, and we report the result honestly
+when the gain is not established. Our contributions are:
+\begin{itemize}
+\item a T+1 FX funding simulator with conserved cash ledgers, currency calendars,
+      stress injection, and maturity-separated chronological partitions;
+\item calibrated settlement-risk and FX route-timing models with feature-group
+      ablations and reliability diagnostics;
+\item a paired evaluation of fixed reserves, a deterministic LP, and a scenario LP
+      across a four-point budget frontier, with episode-level bootstrap intervals and
+      sign-flip tests;
+\item two mechanism-shift (out-of-distribution) cohorts and a timing-error by
+      replay-cost grid, reported whether or not the method improves;
+\item an open, checksummed artifact and figure pipeline: all experimental figures in
+      this paper are regenerated directly from study JSON, and the accompanying
+      release passes 192 backend tests.
+\end{itemize}
+
+The main finding is deliberately two-sided. The scenario LP beats no reserve with
+confidence at every non-zero budget, but it does not beat a half-budget fixed rule with
+confidence at any budget in this sample. We treat the latter as the headline result
+rather than hiding it, because it changes the practical recommendation.
+
+Section~\ref{sec:related} reviews related work, Section~\ref{sec:problem} formulates
+the problem, Section~\ref{sec:framework} describes the framework,
+Section~\ref{sec:design} gives the experimental design, Section~\ref{sec:results}
+reports results, Section~\ref{sec:threats} discusses validity, and
+Section~\ref{sec:conclusion} concludes.
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Settlement cycles and liquidity}
+The move to T+1 is motivated by reduced counterparty and systemic risk, but it shifts
+pressure onto funding and FX operations~\cite{sec2023t1}. The CSDR settlement-discipline
+regime imposes cash penalties on failed instructions and settlements~\cite{eu2014csdr}.
+International standards require market participants to monitor intraday liquidity and
+to understand their payment flows~\cite{bcbs2008principles,bcbs2013intraday}, and
+financial market infrastructures are expected to support timely settlement under
+stress~\cite{cpmi2012pfmi}. These standards define \emph{what} must be managed, but not
+\emph{how} a firm should split a reserve budget across currency pools when receipt
+times are uncertain.
+
+\subsection{Optimization under uncertainty}
+Deterministic cash-management models assume a single forecast. Stochastic programming
+represents uncertainty with a finite set of scenarios and optimizes expected cost
+\cite{birge2011introduction,shapiro2009lectures}. Robust optimization instead protects
+against an uncertainty set~\cite{bertsimas2004price}, and conditional
+value-at-risk offers a coherent risk measure for tail outcomes~\cite{rockafellar2000cvar}.
+Our scenario LP is a small two-stage model of this family: reserves are first-stage
+decisions and per-scenario shortfalls are second-stage recourses. We use it as a
+representative of the class, not as a novel algorithm.
+
+\subsection{Machine learning for operational risk}
+Gradient-boosted trees are strong tabular classifiers~\cite{chen2016xgboost}, and
+calibration is essential when scores are used as probabilities~\cite{brier1950,
+gneiting2007strictly,niculescu2005predicting}. Additive attribution can explain raw
+model output~\cite{lundberg2017shap}. Our risk model is a decision-support component:
+it estimates the probability of a deadline miss with no extra reserve, but it does not
+drive the optimizer. We report calibration and feature-group ablations to show which
+signals carry information.
+
+\subsection{Reproducibility}
+Computational results are only useful if they can be regenerated~\cite{peng2011,
+sandve2013}. Our design fixes seeds, partitions, code identity, and artifact checksums,
+and it regenerates every experimental figure from machine-readable study output.
+Declared-before-run hypotheses follow open-science
+practice~\cite{nosek2018preregistration}; our declaration is stored in the study
+artifact rather than in an external registry.
+
+\section{Problem Formulation}
+\label{sec:problem}
+
+\subsection{Timeline and notation}
+Consider a trading day $t$ with a set of trades $i\in\mathcal{T}$ that settle on the
+next eligible business day at the settlement cut-off. Each trade belongs to a cash
+bucket $b\in\mathcal{B}$ (currency and account), with settlement amount $a_i$, and has
+a contractual deadline $\delta_i$. Some trades are funded by an FX leg whose receipt
+time $R_i$ is random. At the pre-open decision time $\tau$, the firm observes opening
+usable cash $U_b$, known obligations with due times, and a forecast distribution of
+receipts; it does not observe future arrivals.
+
+For a scenario $s\in\mathcal{S}$ with probability $p_s$, the net cumulative outflow for
+bucket $b$ is
+\begin{equation}
+F_{b,s}(t)=\sum_{i\in\mathcal{T}_b:\, \delta_i\le t} a_i
+        -\sum_{i\in\mathcal{T}_b:\, R_{i,s}\le t} a_i - U_b ,
+\end{equation}
+and the peak deficit is $d_{b,s}=\max_t \max(0,F_{b,s}(t))$. The reserve $x_b$ is chosen
+before arrivals; the realized shortfall in scenario $s$ is
+$y_{b,s}=\max(0,d_{b,s}-x_b)$.
+
+\subsection{Reserve allocation}
+With valuation rates $v_b$ (base currency per unit of $b$), budget $B$, holding
+coefficient $h_b$, and shortfall coefficient $c_b$, the scenario LP is
+\begin{align}
+\min_{x,y}\quad & \sum_{b} v_b h_b x_b
+   + \sum_{b}\sum_{s} p_s\, v_b c_b\, y_{b,s} \label{eq:lp}\\
+\text{s.t.}\quad
+   & x_b + y_{b,s} \ge d_{b,s}, && \forall b,s, \label{eq:cover}\\
+   & \sum_{b} v_b x_b \le B, && \label{eq:budget}\\
+   & 0\le x_b \le \bar{x}_b,\quad y_{b,s}\ge 0, && \forall b,s,
+\end{align}
+where $\bar{x}_b$ is the pool capacity. The deterministic LP uses the same program with
+$|\mathcal{S}|=1$ and $d_b$ computed from on-time receipts. Fixed policies set
+$x_b=\alpha \bar{x}_b$ and rescale proportionally if the budget binds.
+
+The coefficients follow the cost profile:
+\begin{equation}
+h_b=\frac{r_{\text{bridge}}\,\Delta_b}{365},\qquad
+c_b=r_{\text{late}}\,\bar{w}_b,
+\end{equation}
+where $r_{\text{bridge}}=5\%$ per annum, $r_{\text{late}}=0.1\%$ per day,
+$\Delta_b$ is the bridge duration in days, and $\bar{w}_b$ is the obligation-weighted
+days to the horizon. Because $c_b>h_b$ for the profile used here, the optimizer prefers
+coverage and typically saturates the budget; the experiment therefore measures
+\emph{allocation quality}, not an interior reserve optimum.
+
+\subsection{Evaluation objective}
+The planning objective \eqref{eq:lp} is not the realized cost. After allocation, the
+scenario is replayed with actual receipts and a conserved cash ledger. Realized replay
+cost is
+\begin{equation}
+C=\underbrace{\sum_{b} r_{\text{bridge}}\,\Delta_b\,D_b}_{\text{bridge interest}}
+ +\underbrace{\sum_{i} r_{\text{late}}\,\ell_i\,a_i}_{\text{late cost}}
+ +\underbrace{\sum_{i} f_i}_{\text{route / fallback fees}},
+\label{eq:replay}
+\end{equation}
+where $D_b$ is the bridge draw, $\ell_i$ the late days, and $f_i$ the route fee. We
+report \eqref{eq:replay} separately from \eqref{eq:lp} so that a plan is never credited
+with its own surrogate objective.
+
+\section{Framework}
+\label{sec:framework}
+
+Fig.~\ref{fig:arch} shows the pipeline. The offline track generates and releases data
+and fits models; the online track samples scenarios, allocates reserves, replays events,
+and computes paired statistics.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{fig1_architecture.pdf}
+\caption{System architecture. The offline track produces immutable model and data
+bundles; the online track allocates reserves and replays held-out episodes. Every
+artifact is checksummed, and study exports feed new seeds and stress families.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Synthetic market and stress injection}
+The generator creates trades, FX legs, cash balances, snapshots, and lifecycle events
+over a configurable calendar. The default paper configuration uses 3{,}000 trades over
+30 trading days, 20 counterparties, 8 cash pools, and five USD funding routes (EUR,
+CAD, GBP, JPY, INR). Calendars are versioned and sourced where published, and INR is
+explicitly an assumption. Unsupported dates are rejected rather than silently
+approximated. Stress is injected through named, seed-isolated streams: funding stress,
+late confirmation, missed FX cut-off, SSI mismatch, and late or missing FX receipts.
+
+\subsection{Chronological release and leakage control}
+Each corpus is split chronologically into train, tuning, calibration, and test
+partitions (1{,}800 / 400 / 300 / 500 trades in the paper corpora), separated by
+outcome-maturity gaps. Preprocessing is fit on train only, candidate selection uses the
+tuning split, probability calibration uses the calibration split, and test outcomes are
+never used for selection. A test episode is one held-out trading day.
+
+\subsection{Settlement-risk model}
+Features cover cash coverage, lifecycle state (affirmation, cut-off, SSI, receipt
+status), and counterparty history. Candidates are a transparent rule score, logistic
+regression, and XGBoost~\cite{chen2016xgboost}. Selection minimizes tuning log-loss.
+Scores are calibrated to probabilities and evaluated with ROC-AUC, PR-AUC, Brier score,
+and log-loss~\cite{brier1950,gneiting2007strictly}. Reliability bins and mean absolute
+SHAP values in raw log-odds~\cite{lundberg2017shap} are stored with each model. The
+score estimates failure risk with \emph{no} extra reserve; it is not post-funding risk
+and it does not enter \eqref{eq:lp}.
+
+\subsection{FX timing model}
+For each route, a receipt-survival distribution is estimated from dated history and
+indexed for fast quantile lookup. Three variants are supported: an empirical route
+survival curve, a calibrated route classifier, and a fitted dependence model that
+couples routes through a shared shock. The dependence weight is fitted on train
+covariance and calibrated on the calibration split. Arrival scenarios for \eqref{eq:lp}
+are drawn from the selected model; a common-shock weight controls the fraction of
+delay shared across routes.
+
+\subsection{Allocation and replay}
+Reserves are allocated by fixed fractions, by the deterministic LP, or by the scenario
+LP, solved with HiGHS through SciPy. Monetary values are integer minor units
+internally. Replay simulates postings, FX claims, bridge draws, and settlement,
+enforcing conservation on the target ledger, the source ledger, and (when enabled) the
+securities ledger. Outcomes record failures, reasons, late days, bridge cost, route
+fees, and censored cases.
+
+\subsection{Paired study protocol}
+A study fixes a hypothesis, budgets, datasets, forecast seed, shock weight, and code
+hash before it runs; changing the code hash requires a new study. For each episode and
+budget, forecast repeats are averaged first, and the paired difference from the
+no-reserve policy is resampled 1{,}000 times (seed 42) to obtain percentile intervals.
+A sign-flip permutation test gives a paired $p$-value. Weak-evidence flags cover fewer
+than ten episodes, fewer than three seeds, mismatched dates, mixed stress assumptions,
+and a missing hypothesis. JSON and CSV exports retain exact per-policy rows and
+immutable run references.
+
+\section{Experimental Design}
+\label{sec:design}
+
+\subsection{Corpora and budgets}
+Table~\ref{tab:corpora} summarizes the three corpora. They share dates and assumptions
+and differ only in seed, which provides independent generated episodes but not
+independent market days. Each corpus contributes five held-out days, giving 15 episodes
+per budget. Budgets are USD~0, 30k, 100k, and 250k; each episode uses 100 arrival
+scenarios. The primary study contains $15\times4\times5=300$ matched policy rows; the
+timing grid contains $15\times9\times5=675$ rows.
+
+\begin{table}[!t]
+\centering
+\caption{Paper-study corpora and evaluation settings.}
+\label{tab:corpora}
+\renewcommand{\arraystretch}{1.05}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Property & Value \\
+\midrule
+Trades per corpus & 3{,}000 \\
+Trading days & 30 \\
+Counterparties & 20 \\
+Cash pools & 8 \\
+FX routes & EUR, CAD, GBP, JPY, INR $\to$ USD \\
+Partitions (train/tune/calib/test) & 1{,}800 / 400 / 300 / 500 \\
+Observed failure rate & 7.7--8.2\% \\
+Held-out episodes & 15 (5 per corpus) \\
+Arrival scenarios per episode & 100 \\
+Reserve budgets (USD) & 0, 30k, 100k, 250k \\
+Dataset seeds & 7, 42, 101 \\
+Forecast seed / shock weight & 42 / 0.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Policies and metrics}
+We compare no reserve (\texttt{fixed-0}), half and full peak (\texttt{fixed-0.5},
+\texttt{fixed-1}), the deterministic LP, and the scenario LP. Metrics are mean reserve
+used, mean missed deadlines, mean replay cost \eqref{eq:replay}, and paired differences
+in cost and failures against \texttt{fixed-0}. We also report wins/ties/losses and
+sign-flip $p$-values against each fixed baseline. Predictive metrics are ROC-AUC,
+PR-AUC, Brier, and log-loss on the test partition.
+
+\subsection{Stress and sensitivity settings}
+Two frozen-model cohorts shift mechanisms without refitting: a \emph{liquidity} cohort
+(funding-stress rate 0.30, opening-cash fraction 0.50) and an \emph{operational} cohort
+(late confirmation 0.25, SSI mismatch 0.25, missed FX cut-off 0.30, missing FX 0.15,
+late-credit maximum 480 minutes). Both use a USD~15k budget and the models fitted on the
+primary corpora. A separate grid shifts the FX forecast by $-120$, $0$, and $+120$
+minutes and multiplies replay charges by $0.5$, $1$, and $2$ at a USD~100k budget; it
+changes forecasts and realized charges, not actual receipts or LP inputs.
+
+\subsection{Implementation}
+The system is implemented in Python~3.11 with FastAPI, NumPy, SciPy, Pydantic,
+scikit-learn~\cite{pedregosa2011}, and XGBoost, plus a React dashboard. The study
+artifact records Python~3.11.16, NumPy~2.4.6, SciPy~1.17.1, Pydantic~2.14.1, and
+FastAPI~0.162.0. The backend suite contains 192 tests, which pass on the preparation
+host. All experiments are synthetic; no live trading or bank data is used.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Predictive risk}
+Table~\ref{tab:risk} and Fig.~\ref{fig:models}(a,b) report held-out performance
+averaged over the three seeds. XGBoost and logistic regression are statistically
+indistinguishable (ROC-AUC 0.870 vs.\ 0.868; Brier 0.037 vs.\ 0.038), while the rule
+score is weaker (0.780). Calibration is reasonable in aggregate (Brier 0.037), with
+the largest bin (2{,}756 trades at a mean predicted probability of 0.018) observed at
+0.033. The high-probability bin is well separated (0.981 predicted, 1.000 observed).
+
+The ablations are the more informative result. Removing lifecycle features collapses
+ROC-AUC to 0.540 and PR-AUC to 0.132, whereas removing cash coverage or counterparty
+history changes ROC-AUC by less than 0.014. In this generator, \emph{state} (where a
+trade is in its settlement lifecycle) carries most of the signal; counterparty history
+adds little once lifecycle is present. This is a property of the synthetic mechanism,
+not a universal claim about settlement fails.
+
+\begin{table}[!t]
+\centering
+\caption{Held-out predictive performance (mean of three seeds). Rules are uncalibrated
+and have no Brier or log-loss.}
+\label{tab:risk}
+\renewcommand{\arraystretch}{1.05}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & ROC-AUC & PR-AUC & Brier & Log-loss \\
+\midrule
+XGBoost              & 0.870 & 0.698 & 0.0371 & 0.162 \\
+Logistic regression  & 0.868 & 0.697 & 0.0382 & 0.166 \\
+Rule score           & 0.780 & 0.555 & --     & --    \\
+\midrule
+XGBoost, no cash     & 0.856 & 0.674 & 0.0380 & 0.166 \\
+XGBoost, no counterparty & 0.857 & 0.698 & 0.0374 & 0.165 \\
+XGBoost, no lifecycle & 0.540 & 0.132 & 0.0745 & 0.283 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Budget frontier}
+Fig.~\ref{fig:frontier} and Table~\ref{tab:frontier} give the primary result. The
+no-reserve policy is flat at 8.07 missed deadlines and USD~188.09 replay cost per
+episode. Fixed reserves and the scenario LP reduce both as the budget grows. At
+USD~250k, the scenario LP reaches 5.07 missed deadlines and USD~122.92 cost, a 34.6\%
+reduction against no reserve, with a paired saving of USD~65.17 [40.28, 95.93].
+
+Two structural effects matter. First, \texttt{fixed-0.5} and \texttt{fixed-1} coincide
+at USD~30k and 100k because both requested amounts exceed the budget, so proportional
+rescaling maps them to the same allocation; they diverge only at USD~250k. Second, the
+deterministic LP allocates zero at every budget, because the deterministic peak deficit
+is zero when opening cash and on-time FX credits are assumed to arrive. It is therefore
+identical to \texttt{fixed-0}: a valid ``trust the forecast'' baseline, but a weak one.
+
+At USD~30k the scenario LP actually misses slightly more deadlines than
+\texttt{fixed-0.5} (7.80 vs.\ 7.60) while costing less (USD~163.19 vs.\ 173.96). The LP
+minimizes expected cost, not failure count, and not all failures have equal late cost;
+we report the trade-off rather than selecting the metric that favours the method.
+
+\begin{table*}[!t]
+\centering
+\caption{Budget frontier. Mean reserve used, missed deadlines, and replay cost per
+episode; paired cost saved against \texttt{fixed-0} with 95\% bootstrap intervals.
+\texttt{fixed-1} is omitted at USD~30k and 100k because it coincides with
+\texttt{fixed-0.5}.}
+\label{tab:frontier}
+\renewcommand{\arraystretch}{1.0}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}rrrrr l@{}}
+\toprule
+Budget (USD) & Policy & Used (USD) & Missed & Cost (USD) & Saved vs.\ \texttt{fixed-0} [95\% CI] (USD) \\
+\midrule
+0      & \texttt{fixed-0}   & 0.00          & 8.07 & 188.09 & 0.00 [0.00, 0.00] \\
+0      & \texttt{fixed-0.5} & 0.00          & 8.07 & 188.09 & 0.00 [0.00, 0.00] \\
+0      & \texttt{scenario}  & 0.00          & 8.07 & 188.09 & 0.00 [0.00, 0.00] \\
+\midrule
+30k    & \texttt{fixed-0}   & 0.00          & 8.07 & 188.09 & 0.00 [0.00, 0.00] \\
+30k    & \texttt{fixed-0.5} & 29{,}999.96   & 7.60 & 173.96 & 14.12 [6.22, 22.88] \\
+30k    & \texttt{scenario}  & 30{,}000.00   & 7.80 & 163.19 & 24.90 [10.18, 46.04] \\
+\midrule
+100k   & \texttt{fixed-0}   & 0.00          & 8.07 & 188.09 & 0.00 [0.00, 0.00] \\
+100k   & \texttt{fixed-0.5} & 99{,}999.96   & 6.73 & 159.71 & 28.38 [13.23, 50.92] \\
+100k   & \texttt{scenario}  & 100{,}000.00  & 6.60 & 149.76 & 38.33 [21.02, 59.32] \\
+\midrule
+250k   & \texttt{fixed-0}   & 0.00          & 8.07 & 188.09 & 0.00 [0.00, 0.00] \\
+250k   & \texttt{fixed-0.5} & 234{,}734.55  & 5.47 & 130.10 & 57.99 [34.73, 85.61] \\
+250k   & \texttt{fixed-1}   & 249{,}999.96  & 5.40 & 130.09 & 58.00 [34.32, 85.72] \\
+250k   & \texttt{scenario}  & 250{,}000.00  & 5.07 & 122.92 & 65.17 [40.28, 95.93] \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Is the scenario LP better than a fixed rule?}
+Table~\ref{tab:headtohead} answers the question that matters operationally. Against no
+reserve, the scenario LP wins with confidence: the intervals exclude zero at all
+non-zero budgets, and the sign-flip $p$-values are 0.0012, 0.0009, and 0.0002. Against
+\texttt{fixed-0.5} and \texttt{fixed-1}, however, every cost interval includes zero and
+$p$ ranges from 0.117 to 0.280. The point estimates favour the scenario LP by USD~7--11
+per episode, but the sample cannot separate that from noise. At USD~250k the scenario
+LP wins on cost in 7 of 15 episodes against \texttt{fixed-0.5} and loses in 8, with a
+small positive mean driven by the magnitude of the wins.
+
+This is the central qualified finding. Scenario optimization is not harmful, and it
+dominates the naive baseline, but in this synthetic generator it does not justify its
+additional modelling burden over a half-budget rule.
+
+\begin{table}[!tb]
+\centering
+\caption{Paired head-to-head: scenario LP minus comparator. Negative
+$\Delta$ failures means the scenario LP failed more often. W/T/L counts episodes.}
+\label{tab:headtohead}
+\renewcommand{\arraystretch}{1.05}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}rr cccc@{}}
+\toprule
+Budget & Comparator & $\Delta$ Saved [95\% CI] & $\Delta$ Failed & W/T/L & $p$ \\
+\midrule
+30k  & \texttt{fixed-0}   & 24.90 [10.18, 46.04]  & 0.27  & 12/0/3 & 0.0012 \\
+30k  & \texttt{fixed-0.5} & 10.77 [$-$2.81, 26.37] & $-$0.20 & 11/0/4 & 0.184 \\
+30k  & \texttt{fixed-1}   & 10.77 [$-$2.81, 26.37] & $-$0.20 & 11/0/4 & 0.184 \\
+\midrule
+100k & \texttt{fixed-0}   & 38.33 [21.02, 59.32]  & 1.47  & 13/0/2 & 0.0009 \\
+100k & \texttt{fixed-0.5} & 9.95 [$-$1.18, 21.03]  & 0.13  & 9/0/6  & 0.117 \\
+100k & \texttt{fixed-1}   & 9.95 [$-$1.18, 21.03]  & 0.13  & 9/0/6  & 0.117 \\
+\midrule
+250k & \texttt{fixed-0}   & 65.17 [40.28, 95.93]  & 3.00  & 14/0/1 & 0.0002 \\
+250k & \texttt{fixed-0.5} & 7.18 [$-$2.16, 17.90]  & 0.40  & 7/0/8  & 0.279 \\
+250k & \texttt{fixed-1}   & 7.17 [$-$2.04, 18.08]  & 0.33  & 9/0/6  & 0.280 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Mechanism shift and timing sensitivity}
+Fig.~\ref{fig:stress}(a) reports the frozen-model cohorts at USD~15k. In the liquidity
+cohort the scenario LP saves USD~23.77 [11.75, 36.97] against no reserve, the only
+interval in either cohort that excludes zero. In the operational cohort it saves
+USD~9.42 [$-$0.79, 27.66], which is not significant; the deterministic LP and
+\texttt{fixed-0.5} also cross zero. Risk discrimination is high in the operational
+cohort (ROC-AUC 0.986 for XGBoost) and moderate in the liquidity cohort (0.804), but
+good discrimination does not imply a good funding policy. The mechanism shift matters:
+the same method is effective under one stress family and inconclusive under another.
+
+Fig.~\ref{fig:stress}(b) shows the timing grid at USD~100k. Shifting forecasts by
+$\pm120$ minutes changes the scenario LP's saved cost only from USD~36.27 to 36.92
+around the unbiased value of 38.33, while reserve allocations changed in all 15
+episodes. The LP saturates the budget in every setting, so forecast errors move money
+between pools without changing total exposure much. Cost multipliers scale the savings
+almost proportionally (USD~19.16, 38.33, and 76.65 at $0.5\times$, $1\times$, and
+$2\times$ for the unbiased forecast), confirming that the result is driven by realized
+charges rather than by the planning surrogate.
+
+Finally, the three FX timing methods are indistinguishable in policy outcomes at every
+budget (Brier 0.2046, 0.2043, and 0.2043 for empirical, calibrated, and fitted), and
+the fitted dependence weight calibrates to 0.0 in all three corpora. The additional
+timing machinery does not change a single allocation in this generator. We report this
+as a negative result about model complexity, not as evidence that timing models are
+unimportant in real markets.
+
+\subsection{Systems and reproducibility}
+Fig.~\ref{fig:models}(c) summarizes measured scaling on one macOS arm64 host. After
+optimization, 20k-trade generation falls from 20.7~s to 15.1~s, timing training from
+14.7~s to 0.64~s, and a 200-draw replay from 9.1~s to 3.6~s. At 50k trades the same
+stages take 39.9~s, 1.9~s, and 9.7~s with a 3.06~GiB process peak. A separate 100k-trade
+CLI run trains both models in about 362~s each, with a 69.2~s cold full validation and
+3.0~s warm validation. These are engineering measurements on specific hosts, not
+service-level guarantees.
+
+Every experimental panel in this paper is generated by a script from study JSON or a
+provenance-tagged measurement file; the derived values are written to a machine-readable
+audit file. The study artifact records the code hash, dependency versions, dataset
+identities, and SHA-256 checksums. Re-running with a changed code hash is rejected, and a
+changed hypothesis requires a new study. This is the sense in which the results are
+reproducible: the same inputs and release produce the same numbers, not that the numbers
+generalize.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.90\textwidth]{fig2_budget_frontier.pdf}
+\caption{Budget frontier. (a) Mean replay cost across reserve budgets and (b) mean
+missed deadlines avoided relative to \texttt{fixed-0} at non-zero budgets; in (b),
+\texttt{fixed-1} coincides with \texttt{fixed-0.5} at USD~30k and 100k and is omitted.
+(c) Paired cost saved against \texttt{fixed-0} with 95\% bootstrap intervals. The
+deterministic LP coincides with \texttt{fixed-0} and is omitted.}
+\label{fig:frontier}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig3_stress_timing.pdf}
+\caption{(a) Paired cost saved against \texttt{fixed-0} in the two mechanism-shift
+cohorts (USD~15k, frozen models); \texttt{fixed-1} coincides with \texttt{fixed-0.5}
+at this cap and is omitted. (b) Cost saved against \texttt{fixed-0} as the
+replay-cost multiplier varies at USD~100k. The teal line is the scenario-LP mean and
+the shaded band spans forecast biases from $-120$ to $+120$ minutes; the grey dashed
+line is \texttt{fixed-0.5}, which is invariant to forecast bias.}
+\label{fig:stress}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{fig4_models_systems.pdf}
+\caption{(a) Held-out ROC-AUC and PR-AUC for risk models and feature-group
+ablations (LR: logistic regression; ``XGB $-$ cash'', ``XGB $-$ CP'', and
+``XGB $-$ life'': XGBoost without cash, counterparty-history, and lifecycle
+features; values annotated). (b) Reliability of calibrated XGBoost probabilities
+pooling three seeds, with mean predicted probability versus observed failure
+rate on top and bin counts on a log scale below; filled markers are bins with at
+least 20 trades and open markers are sparse bins. (c) Cumulative stage latency
+and process peak RSS at 20k and 50k trades on one macOS arm64 host.}
+\label{fig:models}
+\end{figure*}
+
+\section{Threats to Validity}
+\label{sec:threats}
+
+\paragraph{Construct validity}
+All data are synthetic. The generator, risk features, timing model, and cost profile
+encode our assumptions, so the evaluation is partly circular: the LP optimizes a
+surrogate built from the same mechanisms that produce outcomes. The cost profile is
+classified as an assumption, not a calibrated estimate. The INR calendar is assumed.
+A positive result therefore establishes internal consistency, not external efficacy.
+
+\paragraph{Statistical conclusion validity}
+There are 15 independent generated episodes from three seeds, one forecast seed, and one
+shock weight. Forecast repeats and budgets are averaged before resampling and do not
+add independent observations. Intervals are wide, and the study does not adjust for
+multiple budgets; each setting is reported separately. The absence of a significant
+difference from \texttt{fixed-0.5} is a failure to reject, not proof of equivalence. A
+larger seed and date grid is required before treating the point estimates as stable.
+
+\paragraph{Internal validity}
+The deterministic LP is a weak baseline because its single scenario assumes on-time
+receipts, so it allocates zero. A deterministic model with a conservative buffer would
+be a stronger comparison. The optimizer saturates the budget under the chosen
+coefficients, so the experiment does not identify an optimal interior reserve. Fixed
+policies are rescaled proportionally when the budget binds, which makes
+\texttt{fixed-0.5} and \texttt{fixed-1} identical at low budgets.
+
+\paragraph{External validity}
+The study uses one market profile, five funding currencies, one year of synthetic dates,
+and a single settlement cut-off. Real firms face multiple accounts, intraday payment
+queues, credit lines, and counterparty-specific constraints that are not modelled.
+Operational stress is injected through a small set of named mechanisms.
+
+\paragraph{Reproducibility}
+Regeneration requires dated FX and time providers, and the full artifact directory is
+large. We mitigate this with frozen reference quotes, immutable checksums, a recorded
+code hash, and figures generated from study JSON. The 192 backend tests do not
+establish research validity.
+
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+We presented a reproducible framework for evaluating reserve-allocation policies under
+T+1 FX settlement uncertainty. The scenario LP reduces replay cost relative to no
+reserve with confidence, reaching a 34.6\% reduction at a USD~250k budget, and it
+degrades gracefully under forecast bias. But it does not beat a simple half-budget rule
+with confidence in this sample, its advantage disappears in one of two mechanism-shift
+cohorts, and additional FX timing sophistication changes no decision. Those are the
+honest results, and they are more useful than a headline that hides the comparison.
+
+The immediate priority is external validation: scoring the frozen models and policies on
+anonymized settlement deadlines and FX receipt times from a partner institution, using
+the external-observation interface already in the framework. Beyond that, the framework
+invites a conservative deterministic baseline, a multi-day rolling treasury with
+carried bridge draws, a calibrated cost profile with a realistic opportunity cost of
+reserves, richer dependence between FX routes, and a larger pre-declared grid of seeds,
+dates, and stress families.
+
+\needspace{9\baselineskip}
+\section*{Data and Code Availability}
+{\raggedright
+The implementation, study exports, figure generator, and audit values accompany the
+paper. The repository is\\
+\url{https://github.com/26PB27-Final-Year-Project/t1-fx-risk}\\
+and the primary study code hash is
+\texttt{c6784e1c5e06b9a877cb3f680964d12a055d892e}\\
+\texttt{f58c9514dff5b445ff4ad7a7}.
+The artifact is synthetic and contains no customer or bank data.\par}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

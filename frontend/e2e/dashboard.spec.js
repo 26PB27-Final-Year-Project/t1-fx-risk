@@ -845,7 +845,9 @@ test('research study trains models, survives refresh and exports paired evidence
   await page.getByRole('button',{name:'Run research study',exact:true}).click();
   await expect(section.getByRole('status')).toContainText('Study:');
   await page.reload();
-  await page.getByText('Research study · all held-out days',{exact:true}).click();
+  await expect(page.locator('.experiment-workflow')).toHaveAttribute('data-catalog-loaded','true');
+  await section.locator('summary').click();
+  await expect(section).toHaveAttribute('open','');
   await expect(section.getByRole('status')).toContainText('SUCCEEDED',{timeout:120000});
   const link=page.getByRole('link',{name:'Study JSON',exact:true});
   await expect(link).toBeVisible();

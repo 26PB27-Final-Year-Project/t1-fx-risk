@@ -109,4 +109,4 @@ the same macOS arm64 Python 3.11.16 machine (using frozen reference FX quotes) m
 | Trades API (`/trades`, cached repeat) | — | 0.003 s | 0.004 s |
 | Process peak RSS | 1,903.7 MiB | 1,911.2 MiB | 3,129.8 MiB |
 
-Based on the ~3.06 GiB peak RSS and ~40 s generation / ~10 s replay latency at 50,000 trades, the interactive dashboard & workflow ceiling (`WorkflowRequest` and frontend form bounds) is set to **50,000 trades** to fit safely within a 2 OCPU / 12 GB RAM Oracle Cloud Ampere A1 server while the CLI generator retains its 100,000-trade ceiling.
+Based on the ~3.06 GiB peak RSS and ~40 s generation / ~10 s replay latency at 50,000 trades, the interactive dashboard & workflow ceiling (`WorkflowRequest` and frontend form bounds) is set to **50,000 trades** to keep memory and latency bounded on modest hardware while the CLI generator retains its 100,000-trade ceiling.

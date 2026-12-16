@@ -147,7 +147,6 @@ API OpenAPI docs: **http://127.0.0.1:8000/docs** · Worker health: `GET /api/v1/
 | --- | --- |
 | `src/t1fx/` | FastAPI server, SQLite job worker, data generation, ML/timing models, simulator, and LP optimizer |
 | `frontend/src/` | React + TypeScript dashboard, shadcn/Radix UI primitives, and Recharts visualizations |
-| `deploy/` | Oracle Cloud Ubuntu ARM64 setup script, systemd service, Caddy/Nginx configs, and env template |
 | `configs/` | Generation presets (`smoke.json`, `near-deadline.json`, `paper-study.json`) and fixtures |
 | `scripts/` | Reproducible boundary, OOD, stress, and release verification scripts |
 | `tests/` | Python unit and integration test suite (`pytest`) |
@@ -194,36 +193,6 @@ uv run --no-sync python -m t1fx.cli worker
 - [Models and evaluation](docs/models.md)
 - [Funding optimization](docs/funding.md)
 - [Verification](docs/verification.md)
-
-## Deploying on Oracle Cloud Free Tier (ARM64 Ubuntu)
-
-The stack supports Linux `aarch64` (`arm64`) natively and is tuned for an **Oracle Cloud Always Free Ampere A1 VM (2 OCPU, 12 GB RAM, Ubuntu 22.04/24.04)**. Running one API process alongside one sequential SQLite job worker keeps peak memory around ~3.1 GiB at the 50,000-trade UI limit, leaving comfortable headroom inside 12 GB RAM.
-
-### Option A: Native systemd setup on Ubuntu
-
-On the VM (inside the cloned repository):
-
-```sh
-PUBLIC_HOST="your-domain.example.com" ./deploy/oracle-ubuntu-setup.sh
-```
-
-The script installs OpenMP (`libgomp1`), Node.js 22, `uv`, creates a 4 GiB swap safety file if missing, syncs the locked Python 3.11 environment (`--extra ml --extra parquet`), builds the frontend into `src/t1fx/dashboard/`, writes `/etc/t1fx/t1fx.env` (with `OMP_NUM_THREADS=1` / `OPENBLAS_NUM_THREADS=1` and `MemoryMax=10G`), and starts the [systemd service](deploy/t1fx.service).
-
-Put [Caddy](deploy/Caddyfile) (recommended, automatic HTTPS) or [Nginx](deploy/nginx.conf) in front of `127.0.0.1:8000` with 300s proxy timeouts, and update `T1FX_ALLOWED_HOSTS` in `/etc/t1fx/t1fx.env` (see [deploy/t1fx.env.example](deploy/t1fx.env.example)):
-
-```sh
-sudo systemctl restart t1fx
-```
-
-> **Oracle Cloud firewall note:** Open TCP ports `80` and `443` both in your **OCI VCN Security List / Network Security Group** and inside the Ubuntu instance firewall (`ufw` / default Oracle `iptables` `REJECT` rules) so external HTTPS/HTTP traffic reaches Caddy or Nginx.
-
-### Option B: Multi-arch Docker Compose
-
-```sh
-T1FX_ALLOWED_HOSTS="your-domain.example.com,localhost,127.0.0.1" docker compose up -d --build
-```
-
-The [Dockerfile](Dockerfile) builds on `linux/arm64` and `linux/amd64`, compiles the React dashboard, installs locked Python dependencies, and persists state in `./artifacts` with a `10g` container memory cap. Point Caddy or Nginx at `127.0.0.1:8000`.
 
 ## Scope and limitations
 

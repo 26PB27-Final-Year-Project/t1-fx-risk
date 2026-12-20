@@ -246,6 +246,8 @@ h2 { letter-spacing: -.025em; }
 [data-collapsible="icon"] .workspace-sidebar-body [data-slot="sidebar-menu-button"]>span { display: none; }
 [data-collapsible="icon"] .workspace-sidebar-body [data-slot="sidebar-menu-button"][data-active="true"] { box-shadow: none; }
 [data-collapsible="icon"] .workspace-avatar { justify-content: center; width: 32px; height: 32px; padding: 7px; }
+[data-collapsible="icon"] .wipe-copy { display: none; }
+[data-collapsible="icon"] .wipe-data .wipe-trigger { width: 32px; min-height: 32px; flex: none; justify-content: center; padding: 6px; }
 [data-mobile="true"] .workspace-sidebar-body [data-slot="sidebar-header"] { height: 76px; }
 @media(max-width:800px) {
   .topbar { height: 64px; }

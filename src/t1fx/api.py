@@ -61,6 +61,11 @@ class RollingTreasuryRequest(BaseModel):
     )
 
 
+class WipeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal["wipe"]
+
+
 class ExternalValidationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     model_id: str = Field(pattern=r"^model-[0-9a-f]{20}$")
@@ -778,6 +783,16 @@ def create_app(artifact_root: Path | None = None) -> FastAPI:
             return generation_preview(body, today=generation_today(body))
         except (ValueError, OSError) as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/v1/workspace/wipe")
+    def wipe_workspace(body: WipeRequest, request: Request):
+        require_local_origin(request)
+        from t1fx.workspace import wipe_generated
+
+        try:
+            return wipe_generated(store.root)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/v1/workflow/health")
     def workflow_health():

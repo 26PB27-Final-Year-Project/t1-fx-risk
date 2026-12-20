@@ -74,6 +74,7 @@ function Empty({children}: {children: React.ReactNode}) { return <div className=
 function App() {
   const [runs, setRuns] = useState<Run[]>([]), [runId, setRunId] = useState(() => new URLSearchParams(location.search).get('run') || '');
   const [tab, setTab] = useState<WorkspacePage>(() => {const value = new URLSearchParams(location.search).get('tab'); return value && ['Home', 'Trades', 'Funding', 'Scenarios', 'Model health', 'Experiments'].includes(value) ? value as WorkspacePage : 'Home';}), [error, setError] = useState(''), [loading, setLoading] = useState(true);
+  const [wipeOpen, setWipeOpen] = useState(false);
   const run = runs.find(r => r.run_id === runId);
   const refreshSequence = useRef(0);
   const [refreshing,setRefreshing] = useState(false);
@@ -89,7 +90,7 @@ function App() {
   }
   useEffect(() => { void refresh(); }, []);
   useEffect(() => { const query=new URLSearchParams({tab}); if(runId)query.set('run',runId); history.replaceState(null,'','?'+query); }, [runId, tab]);
-  return <SidebarProvider className="shell"><a className="skip-link" href="#workspace-main">Skip to workspace</a><WorkspaceSidebar tab={tab} onSelect={setTab}/><SidebarInset data-page={tab}><div className="page-frame"><div className="topbar"><div className="topbar-start"><SidebarTrigger aria-label="Toggle Sidebar"/><Separator orientation="vertical" className="topbar-separator"/><Breadcrumb><BreadcrumbList><BreadcrumbItem><span className="topbar-brand"><img src={settlementLogo} alt=""/>FX Risk Terminal</span></BreadcrumbItem>{tab !== 'Home' && <><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>{tab}</BreadcrumbPage></BreadcrumbItem></>}</BreadcrumbList></Breadcrumb></div><div className="topbar-end"><WorkerStatus/><ThemeControl/></div></div><div className="page-content" id="workspace-main" data-page={tab} tabIndex={-1}>{tab !== 'Home' && <header className="workspace-heading"><div><h1>{tab === 'Experiments' ? 'Create an experiment' : tab === 'Trades' ? 'Trade watchlist' : tab === 'Scenarios' ? 'Compare funding policies' : tab === 'Model health' ? 'Understand your models' : 'Plan your funding'}</h1><p>{subtitles[tab]}</p></div><div className="page-header-actions">{tab!=='Experiments' && <Button variant="outline" onClick={()=>setTab('Experiments')}><Icon name="flask"/>New experiment</Button>}</div></header>}
+  return <SidebarProvider className="shell"><a className="skip-link" href="#workspace-main">Skip to workspace</a><WorkspaceSidebar tab={tab} onSelect={setTab} onRequestWipe={() => setWipeOpen(true)}/><WipeDialog open={wipeOpen} onOpenChange={setWipeOpen}/><SidebarInset data-page={tab}><div className="page-frame"><div className="topbar"><div className="topbar-start"><SidebarTrigger aria-label="Toggle Sidebar"/><Separator orientation="vertical" className="topbar-separator"/><Breadcrumb><BreadcrumbList><BreadcrumbItem><span className="topbar-brand"><img src={settlementLogo} alt=""/>FX Risk Terminal</span></BreadcrumbItem>{tab !== 'Home' && <><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>{tab}</BreadcrumbPage></BreadcrumbItem></>}</BreadcrumbList></Breadcrumb></div><div className="topbar-end"><WorkerStatus/><ThemeControl/></div></div><div className="page-content" id="workspace-main" data-page={tab} tabIndex={-1}>{tab !== 'Home' && <header className="workspace-heading"><div><h1>{tab === 'Experiments' ? 'Create an experiment' : tab === 'Trades' ? 'Trade watchlist' : tab === 'Scenarios' ? 'Compare funding policies' : tab === 'Model health' ? 'Understand your models' : 'Plan your funding'}</h1><p>{subtitles[tab]}</p></div><div className="page-header-actions">{tab!=='Experiments' && <Button variant="outline" onClick={()=>setTab('Experiments')}><Icon name="flask"/>New experiment</Button>}</div></header>}
       {tab !== 'Home' && tab !== 'Experiments' && <ReadingGuide tab={tab}/>}
 
       <ErrorBox message={error}/>{error&&<Button variant="outline" disabled={refreshing} onClick={()=>void refresh()}>Retry loading saved runs</Button>}
@@ -139,10 +140,63 @@ function ReadingGuide({tab}: {tab: string}) {
   const guide = readingGuides[tab];
   return <section className="reading-guide" aria-label="Page guide"><details key={tab}><summary>How to read this page</summary><div className="guide-content"><h3>{guide.title}</h3><p>{guide.text}</p><dl>{guide.terms.map(([term, meaning]) => <div key={term}><dt>{term}</dt><dd>{meaning}</dd></div>)}</dl></div></details></section>;
 }
-function WorkspaceSidebar({tab, onSelect}: {tab: WorkspacePage; onSelect: (value: WorkspacePage) => void}) {
+const artifactStorage = /^(experiment-draft|experiment-job|experiment-record|experiment-applied-job|experiment-submission|preferred-risk-model|research-study-draft|research-study-job|research-study-record|research-study-applied|research-study-submission|evaluation-job:.+|t1fx-job:.+)$/;
+function clearArtifactStorage() {
+  try {
+    for (const key of Object.keys(localStorage)) if (artifactStorage.test(key)) localStorage.removeItem(key);
+  } catch { /* The server wipe still stands when storage is unavailable. */ }
+}
+function WipeData({onRequestWipe}: {onRequestWipe: () => void}) {
+  const {isMobile, setOpenMobile} = useSidebar();
+  return <div className="wipe-data"><Tooltip><TooltipTrigger asChild><Button variant="outline" className="wipe-trigger" aria-label="Wipe datasets and models" onClick={() => { if (isMobile) setOpenMobile(false); onRequestWipe(); }}><Icon name="trash"/><span className="wipe-copy"><span>Wipe data</span><small>Datasets and models</small></span></Button></TooltipTrigger><TooltipContent side="right">Wipe datasets and models</TooltipContent></Tooltip></div>;
+}
+function WipeDialog({open, onOpenChange}: {open: boolean; onOpenChange: (open: boolean) => void}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const pressedOutside = useRef(false);
+  const [busy, setBusy] = useState(false), [message, setMessage] = useState('');
+  const outsideDialog = (event: React.PointerEvent<HTMLDialogElement>, dialog: HTMLDialogElement) => {
+    const r = dialog.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+  };
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      setMessage('');
+      dialog.showModal();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.setAttribute('closedby', busy ? 'none' : 'any');
+  }, [busy]);
+  async function wipe() {
+    setBusy(true); setMessage('');
+    try {
+      await api('/workspace/wipe', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirm: 'wipe'})});
+      clearArtifactStorage();
+      location.reload();
+    } catch (e) { setBusy(false); setMessage(e instanceof Error ? e.message : String(e)); }
+  }
+  return <dialog ref={dialogRef} className="wipe-dialog" aria-labelledby="wipe-dialog-title" aria-describedby="wipe-dialog-description" onPointerDown={event => { if (!('closedBy' in HTMLDialogElement.prototype)) pressedOutside.current = outsideDialog(event, event.currentTarget); }} onPointerUp={event => { if (!('closedBy' in HTMLDialogElement.prototype) && !busy && pressedOutside.current && outsideDialog(event, event.currentTarget)) onOpenChange(false); pressedOutside.current = false; }} onCancel={event => { if (busy) event.preventDefault(); }} onClose={() => { if (dialogRef.current) dialogRef.current.returnValue = ''; if (!busy) { setMessage(''); onOpenChange(false); } }}>
+    <div className="wipe-dialog-body">
+      <h1 id="wipe-dialog-title">Wipe created datasets and models?</h1>
+      <p id="wipe-dialog-description">This permanently deletes every created dataset, generated risk and timing model, saved simulation run, experiment, study, and job record in this workspace. This cannot be undone.</p>
+      {message && <p className="wipe-error" role="alert">{message}</p>}
+      <div className="wipe-dialog-actions">
+        <Button type="button" variant="outline" autoFocus disabled={busy} onClick={() => !busy && onOpenChange(false)}>Cancel</Button>
+        <Button type="button" variant="destructive" disabled={busy} onClick={() => void wipe()}><Icon name="trash"/><span>{busy ? 'Wiping…' : 'Wipe all data'}</span></Button>
+      </div>
+    </div>
+  </dialog>;
+}
+function WorkspaceSidebar({tab, onSelect, onRequestWipe}: {tab: WorkspacePage; onSelect: (value: WorkspacePage) => void; onRequestWipe: () => void}) {
   const {isMobile, setOpenMobile} = useSidebar();
   const items: {label: Exclude<WorkspacePage, 'Home'>; icon: string; help: string}[] = [{label:'Experiments', icon:'flask',help:'Generate and train'}, {label:'Trades', icon:'trades',help:'Review settlement risk'}, {label:'Funding', icon:'wallet',help:'Plan cash reserves'}, {label:'Scenarios', icon:'chart',help:'Compare policy outcomes'}, {label:'Model health', icon:'pulse',help:'Validate model evidence'}];
-  return <Sidebar collapsible="icon" className="workspace-sidebar"><div className="workspace-sidebar-body"><SidebarHeader><a className="brand" href="/"><img className="brand-mark" src={settlementLogo} alt="FX Risk Terminal icon" width="44" height="44"/><span className="brand-copy">FX RISK<span>Settlement terminal</span></span></a></SidebarHeader><SidebarContent><SidebarGroup><SidebarGroupLabel>Workspace</SidebarGroupLabel><SidebarGroupContent><SidebarMenu aria-label="Main navigation">{items.map(item=>{const selected=tab===item.label;return <SidebarMenuItem key={item.label}><SidebarMenuButton isActive={selected} tooltip={item.label} aria-label={item.label} aria-current={selected?'page':undefined} onClick={()=>{onSelect(item.label); if(isMobile) setOpenMobile(false);}}><Icon name={item.icon}/><span className="nav-copy"><span>{item.label}</span><small>{item.help}</small></span></SidebarMenuButton></SidebarMenuItem>;})}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent><SidebarFooter><SidebarSeparator/><div className="workspace-avatar"><Icon name="monitor"/><div>Local terminal<small>Synthetic research data</small></div><span className="dot"/></div><a className="sidebar-docs" href="/docs">API documentation <Icon name="arrow" size={14}/></a></SidebarFooter></div></Sidebar>;
+  return <Sidebar collapsible="icon" className="workspace-sidebar"><div className="workspace-sidebar-body"><SidebarHeader><a className="brand" href="/"><img className="brand-mark" src={settlementLogo} alt="FX Risk Terminal icon" width="44" height="44"/><span className="brand-copy">FX RISK<span>Settlement terminal</span></span></a></SidebarHeader><SidebarContent><SidebarGroup><SidebarGroupLabel>Workspace</SidebarGroupLabel><SidebarGroupContent><SidebarMenu aria-label="Main navigation">{items.map(item=>{const selected=tab===item.label;return <SidebarMenuItem key={item.label}><SidebarMenuButton isActive={selected} tooltip={item.label} aria-label={item.label} aria-current={selected?'page':undefined} onClick={()=>{onSelect(item.label); if(isMobile) setOpenMobile(false);}}><Icon name={item.icon}/><span className="nav-copy"><span>{item.label}</span><small>{item.help}</small></span></SidebarMenuButton></SidebarMenuItem>;})}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent><SidebarFooter><SidebarSeparator/><WipeData onRequestWipe={onRequestWipe}/><div className="workspace-avatar"><Icon name="monitor"/><div>Local terminal<small>Synthetic research data</small></div><span className="dot"/></div><a className="sidebar-docs" href="/docs">API documentation <Icon name="arrow" size={14}/></a></SidebarFooter></div></Sidebar>;
 }
 function Trades({run}: {run: Run}) {
   const isZeroReserveRun = run.policy_id === 'fixed-0';

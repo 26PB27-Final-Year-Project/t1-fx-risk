@@ -961,3 +961,57 @@ test('switching evaluation timezone converts local time without bogus range erro
   await expect(page.getByText(/Choose a time within this run/)).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Apply evaluation',exact:true})).toBeEnabled();
 });
+
+test('wipe button sits above local terminal, requires confirmation, and clears workspace storage', async ({page}) => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem('wipe-e2e-seeded')) return;
+    localStorage.setItem('experiment-record', 'run-' + 'a'.repeat(20));
+    localStorage.setItem('preferred-risk-model', 'model-' + 'b'.repeat(20));
+    localStorage.setItem('t1fx-theme', 'dark');
+    localStorage.setItem('wipe-e2e-seeded', 'true');
+  });
+  await page.goto('/');
+  const wipeButton = page.getByRole('button', {name: 'Wipe datasets and models', exact: true});
+  const localTerminal = page.locator('[data-slot="sidebar-footer"] .workspace-avatar');
+  await expect(wipeButton).toBeVisible();
+  await expect(localTerminal).toBeVisible();
+  const [wipeBox, terminalBox] = await Promise.all([wipeButton.boundingBox(), localTerminal.boundingBox()]);
+  expect(wipeBox && terminalBox && wipeBox.y + wipeBox.height <= terminalBox.y + 1).toBeTruthy();
+
+  let wipeCalls = 0;
+  await page.route('**/api/v1/workspace/wipe', async route => {
+    wipeCalls += 1;
+    if (wipeCalls === 1) {
+      await route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({detail: 'A job is still writing results.'})});
+      return;
+    }
+    expect(route.request().postDataJSON()).toEqual({confirm: 'wipe'});
+    await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({removed: ['datasets', 'models']})});
+  });
+
+  await wipeButton.click();
+  const dialog = page.getByRole('dialog', {name: 'Wipe created datasets and models?'});
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', {name: 'Cancel', exact: true})).toBeFocused();
+  await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await expect(dialog).toBeHidden();
+  expect(wipeCalls).toBe(0);
+
+  await wipeButton.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', {name: 'Wipe all data', exact: true}).click();
+  await expect(dialog.getByRole('alert')).toContainText('A job is still writing results.');
+  expect(wipeCalls).toBe(1);
+
+  const reloadPromise = page.waitForNavigation();
+  await dialog.getByRole('button', {name: 'Wipe all data', exact: true}).click();
+  await reloadPromise;
+  expect(wipeCalls).toBe(2);
+
+  const storageAfterWipe = await page.evaluate(() => ({
+    experimentRecord: localStorage.getItem('experiment-record'),
+    preferredModel: localStorage.getItem('preferred-risk-model'),
+    theme: localStorage.getItem('t1fx-theme'),
+  }));
+  expect(storageAfterWipe).toEqual({experimentRecord: null, preferredModel: null, theme: 'dark'});
+});

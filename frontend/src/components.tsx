@@ -19,6 +19,7 @@ const paths: Record<string, ReactNode> = {
   arrow: <path d="M4 12h16m-6-6 6 6-6 6"/>,
   check: <path d="m5 12 4 4L19 6"/>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></>,
+  trash: <><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6m4-6v6"/></>,
   filter: <><path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></>,
 };
 export function Icon({name, size = 18}: {name: string; size?: number}) {

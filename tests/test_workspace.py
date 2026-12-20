@@ -1,12 +1,15 @@
 import hashlib
 import json
+import time
 import zipfile
 
 import pytest
+from fastapi.testclient import TestClient
 
+from t1fx.api import create_app
 from t1fx.jobs import JobConflict, JobStore
 from t1fx.storage import RunStore
-from t1fx.workspace import archive_artifact, backup, inventory, maintenance, restore
+from t1fx.workspace import archive_artifact, backup, inventory, maintenance, restore, wipe_generated
 
 
 def test_backup_restore_and_reference_aware_archive(tmp_path):
@@ -36,6 +39,81 @@ def test_backup_restore_and_reference_aware_archive(tmp_path):
         restore(target, destination)
     with pytest.raises(ValueError, match="new backup"):
         backup(root, target)
+
+
+def test_wipe_generated_removes_datasets_models_and_their_results(tmp_path):
+    root = tmp_path / "workspace"
+    jobs = JobStore(root)
+    jobs.worker_ping("idle")
+    store = RunStore(root)
+    run = store.publish({"scenario.json": {"value": 1}}, {})
+    (root / "datasets" / "dataset-abc").mkdir(parents=True)
+    (root / "datasets" / "dataset-abc" / "manifest.json").write_text("{}")
+    (root / "models" / "model-abc").mkdir(parents=True)
+    (root / "timing_models").mkdir()
+    (root / "timing_models" / "timing-abc.json").write_text("{}")
+    (root / "experiments").mkdir()
+    (root / "experiments" / "note.txt").write_text("kept-out", encoding="utf-8")
+    (root / ".archive" / "dataset" / "dataset-abc").mkdir(parents=True)
+    (root / "fx_cache").mkdir()
+    (root / "fx_cache" / "rates.json").write_text("{}", encoding="utf-8")
+    (root / "demo-summary.json").write_text("{}", encoding="utf-8")
+    (root / "keep.txt").write_text("stay", encoding="utf-8")
+    with jobs.connection() as db:
+        db.execute(
+            """INSERT INTO jobs (job_id, idempotency_key, request_hash, payload, status,
+            created_at, updated_at, attempts) VALUES (?,?,?,?,?,?,?,?)""",
+            ("job-done", "done", "hash", "{}", "SUCCEEDED", 1, 1, 1),
+        )
+    removed = wipe_generated(root)
+    assert "datasets" in removed["removed"]
+    assert "models" in removed["removed"]
+    assert "runs" in removed["removed"]
+    assert "jobs" in removed["removed"]
+    assert not (root / "datasets").exists()
+    assert not (root / "models").exists()
+    assert not (root / "timing_models").exists()
+    assert not (root / "runs" / run).exists()
+    assert not (root / "experiments").exists()
+    assert not (root / ".archive" / "dataset").exists()
+    assert not (root / "demo-summary.json").exists()
+    assert (root / "fx_cache" / "rates.json").read_text() == "{}"
+    assert (root / "keep.txt").read_text() == "stay"
+    with jobs.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM workers").fetchone()[0] == 1
+
+
+def test_wipe_generated_leaves_files_while_a_job_is_writing(tmp_path):
+    root = tmp_path / "workspace"
+    jobs = JobStore(root)
+    target = root / "datasets" / "dataset-abc"
+    target.mkdir(parents=True)
+    now = time.time()
+    with jobs.connection() as db:
+        db.execute(
+            """INSERT INTO jobs (job_id, idempotency_key, request_hash, payload, status,
+            created_at, updated_at, owner, lease_until, attempts) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            ("job-live", "live", "hash", "{}", "RUNNING", now, now, "worker", now + 10_000, 1),
+        )
+    with pytest.raises(ValueError, match="still writing"):
+        wipe_generated(root)
+    assert target.is_dir()
+    with jobs.connection() as db:
+        status = db.execute("SELECT status FROM jobs WHERE job_id='job-live'").fetchone()[0]
+    assert status == "CANCEL_REQUESTED"
+
+
+def test_wipe_endpoint_requires_confirmation(tmp_path):
+    (tmp_path / "datasets").mkdir()
+    client = TestClient(create_app(tmp_path))
+    rejected = client.post("/api/v1/workspace/wipe", json={})
+    assert rejected.status_code == 422
+    assert (tmp_path / "datasets").is_dir()
+    wiped = client.post("/api/v1/workspace/wipe", json={"confirm": "wipe"})
+    assert wiped.status_code == 200
+    assert wiped.json()["removed"] == ["datasets"]
+    assert not (tmp_path / "datasets").exists()
 
 
 def test_maintenance_blocks_live_workers_jobs_and_symlinks(tmp_path):

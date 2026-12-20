@@ -159,6 +159,107 @@ def restore(archive_path, destination):
     return {"workspace": str(destination), "files": len(manifest["files"])}
 
 
+GENERATED_DIRECTORIES = (
+    "datasets",
+    "models",
+    "timing_models",
+    "runs",
+    "experiments",
+    "studies",
+    "research",
+    "research_designs",
+    "ood_studies",
+    "external_validations",
+    "research_exports",
+    "ablations",
+)
+ARCHIVE_KINDS = ("dataset", "risk-model", "timing-model", "run", "experiment", "study")
+
+
+def _refuse_symlinks(path):
+    if path.is_symlink():
+        raise ValueError("Refusing to wipe a symlinked workspace path")
+    if path.is_dir() and any(child.is_symlink() for child in path.rglob("*")):
+        raise ValueError("Refusing to wipe workspace symlinks")
+
+
+def wipe_generated(root):
+    """Delete created datasets, generated models, and the results stored with them.
+
+    Holds the maintenance lock so a worker cannot claim new jobs during the delete.
+    A job that still holds a live lease is cancelled and left in place; retry after
+    it stops. Idle worker heartbeats do not block the wipe.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        raise ValueError("Workspace does not exist")
+    removed = []
+    lock = root / ".maintenance.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError("Workspace maintenance already in progress") from None
+    os.close(fd)
+    try:
+        db_path = root / "jobs.sqlite3"
+        live = 0
+        if db_path.exists():
+            now = time.time()
+            with _sqlite_connection(db_path) as db:
+                db.execute(
+                    """UPDATE jobs SET status='CANCELED', updated_at=?, owner=NULL, lease_until=NULL
+                    WHERE status='QUEUED'""",
+                    (now,),
+                )
+                db.execute(
+                    """UPDATE jobs SET status='CANCEL_REQUESTED', updated_at=?
+                    WHERE status='RUNNING' AND COALESCE(lease_until, 0)>?""",
+                    (now, now),
+                )
+                live = db.execute(
+                    """SELECT COUNT(*) FROM jobs
+                    WHERE status='CANCEL_REQUESTED' AND COALESCE(lease_until, 0)>?""",
+                    (now,),
+                ).fetchone()[0]
+        if live:
+            raise ValueError(
+                "A job is still writing results. Wait until it stops, then wipe again."
+            )
+        for name in GENERATED_DIRECTORIES:
+            path = root / name
+            if not path.exists() and not path.is_symlink():
+                continue
+            if not path.resolve().is_relative_to(root.resolve()):
+                raise ValueError("Artifact directory resolves outside the workspace")
+            _refuse_symlinks(path)
+            shutil.rmtree(path)
+            removed.append(name)
+        archive = root / ".archive"
+        if archive.exists() or archive.is_symlink():
+            _refuse_symlinks(archive)
+            for kind in ARCHIVE_KINDS:
+                target = archive / kind
+                if not target.exists() and not target.is_symlink():
+                    continue
+                _refuse_symlinks(target)
+                shutil.rmtree(target)
+                removed.append(".archive/" + kind)
+        summary = root / "demo-summary.json"
+        if summary.is_symlink():
+            raise ValueError("Refusing to wipe a symlinked workspace path")
+        if summary.is_file():
+            summary.unlink()
+            removed.append("demo-summary.json")
+        if db_path.exists():
+            with _sqlite_connection(db_path) as db:
+                deleted = db.execute("DELETE FROM jobs").rowcount
+            if deleted:
+                removed.append("jobs")
+        return {"removed": removed}
+    finally:
+        lock.unlink(missing_ok=True)
+
+
 def archive_artifact(root, kind, artifact_id, *, apply=False):
     """Conservative reference scan; move unreferenced output into a local archive."""
     root = Path(root)

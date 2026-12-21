@@ -1,0 +1,23 @@
+# Caddy v2 reverse proxy for T+1 FX Risk Engine on an Azure Linux VM.
+#
+# Replace YOUR_DOMAIN_HERE with your domain or a free wildcard DNS name such as
+# <VM_PUBLIC_IP>.sslip.io. Caddy obtains and renews TLS certificates automatically.
+#
+# Basic auth is strongly recommended because the application has no built-in login.
+# Generate a password hash with: caddy hash-password --plaintext 'your-password'
+# Then replace HASH_HERE below and uncomment the basic_auth block.
+
+YOUR_DOMAIN_HERE {
+    encode zstd gzip
+
+    # basic_auth {
+    #     admin HASH_HERE
+    # }
+
+    reverse_proxy 127.0.0.1:8000 {
+        transport http {
+            read_timeout 300s
+            write_timeout 300s
+        }
+    }
+}

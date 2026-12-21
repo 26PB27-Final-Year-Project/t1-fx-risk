@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create an Azure B2ms (2 vCPU, 8 GB) Linux VM with nightly auto-shutdown for t1fx.
+# Create an Azure B2ms (2 vCPU, 8 GB) Linux VM for t1fx.
 # Run from your workstation after `az login`.
 set -euo pipefail
 
@@ -47,15 +47,6 @@ fi
 echo "Opening ports 80 and 443..."
 az vm open-port --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --port 80,443 --priority 100 --output table
 
-echo "Granting the VM a managed identity to deallocate itself on schedule..."
-VM_ID="$(az vm show --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --query id -o tsv)"
-az vm identity assign \
-  --resource-group "$RESOURCE_GROUP" \
-  --name "$VM_NAME" \
-  --role "Virtual Machine Contributor" \
-  --scope "$VM_ID" \
-  --output table
-
 PUBLIC_IP="$(az vm show -d --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --query publicIps -o tsv)"
 
 cat <<EOF
@@ -71,8 +62,8 @@ Next steps on the VM:
   cd t1-fx-risk
   DOMAIN=$PUBLIC_IP.sslip.io sudo -E bash deploy/azure/setup-vm.sh
 
-Auto-shutdown (23:00 IST) is installed on the VM by setup-vm.sh using the managed identity. Start it again with:
-  az vm start --resource-group $RESOURCE_GROUP --name $VM_NAME
-Stop billing compute immediately with:
+The VM runs 24/7. Stop billing compute manually with:
   az vm deallocate --resource-group $RESOURCE_GROUP --name $VM_NAME
+Start it again with:
+  az vm start --resource-group $RESOURCE_GROUP --name $VM_NAME
 EOF

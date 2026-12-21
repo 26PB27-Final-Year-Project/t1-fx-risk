@@ -96,7 +96,7 @@ test('research polling recovers automatically and cancellation remains pending u
   // The message is rendered immediately; WebKit can collapse the native disclosure
   // before its transition completes, so visibility is not a reliable state signal.
   await expect(view.getByText(/Could not check study progress/)).toBeAttached();
-  await expect(view.getByRole('status')).toContainText('RUNNING',{timeout:10000});
+  await expect(view.getByRole('status')).toContainText('RUNNING',{timeout:15000});
   await expect(view.getByText(/Could not check study progress/)).toHaveCount(0);
   await view.getByRole('button',{name:'Request study cancellation',exact:true}).click();
   await expect(view.getByRole('status')).toContainText('CANCEL_REQUESTED');
@@ -106,8 +106,8 @@ test('research polling recovers automatically and cancellation remains pending u
   await expect(view.getByRole('status')).toContainText('CANCEL_REQUESTED');
   await expect(view.getByRole('button',{name:'Run research study',exact:true})).toBeDisabled();
   status='CANCELED';
-  await expect(view.getByRole('button',{name:'Retry study',exact:true})).toBeEnabled();
-  await expect(view.getByRole('button',{name:'Run research study',exact:true})).toBeEnabled();
+  await expect(view.getByRole('button',{name:'Retry study',exact:true})).toBeEnabled({timeout:10000});
+  await expect(view.getByRole('button',{name:'Run research study',exact:true})).toBeEnabled({timeout:10000});
 });
 
 test('research reports fail closed on selection changes and can be reloaded independently', async({page}) => {

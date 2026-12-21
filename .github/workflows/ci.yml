@@ -5,27 +5,49 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # macOS uses the Intel runner because arm64 hosted runners are capacity-constrained.
-        # macOS failures are non-blocking while GitHub stabilizes hosted capacity.
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - uses: astral-sh/setup-uv@v5
-      - if: runner.os == 'macOS'
-        run: brew install libomp
       - run: uv sync --locked --extra ml --extra parquet
+      - if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          if ! uv run --frozen --extra ml --extra parquet python -c "import xgboost" 2>/dev/null; then
+            if [ "${{ runner.arch }}" = "ARM64" ]; then
+              brew install libomp || true
+            fi
+          fi
+          uv run --frozen --extra ml --extra parquet python -c "import xgboost" 2>/dev/null || uv run --frozen --extra ml --extra parquet python -c '
+          import pathlib, re, subprocess
+          import sklearn
+          libomp = next(pathlib.Path(sklearn.__file__).parent.glob(".dylibs/libomp*.dylib"))
+          xgb = pathlib.Path(sklearn.__file__).resolve().parents[1] / "xgboost" / "lib" / "libxgboost.dylib"
+          out = subprocess.check_output(["otool", "-l", str(xgb)], text=True)
+          rpaths = [p for p in re.findall(r"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path ([^\s(]+)", out) if p.startswith("/")]
+          target_dir = pathlib.Path(rpaths[0] if rpaths else "/opt/homebrew/opt/libomp/lib")
+          target_dir.mkdir(parents=True, exist_ok=True)
+          link = target_dir / "libomp.dylib"
+          if not link.exists():
+              link.unlink(missing_ok=True)
+              link.symlink_to(libomp)
+          '
+          uv run --frozen --extra ml --extra parquet python -c "import xgboost"
       - run: uv run --frozen --extra ml --extra parquet python -m pytest
       - run: uv run --frozen python -m compileall -q src
 
   dashboard:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

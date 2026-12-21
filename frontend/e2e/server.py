@@ -9,7 +9,10 @@ from pathlib import Path
 import uvicorn
 
 import t1fx.api
+import t1fx.fixtures
+import t1fx.fx_rates
 import t1fx.generation
+import t1fx.online_clock
 import t1fx.pipeline
 import t1fx.workflow
 from t1fx.api import create_app
@@ -18,13 +21,27 @@ from t1fx.jobs import JobStore, work_once
 from t1fx.pipeline import run_comparison
 from t1fx.storage import RunStore
 
+
 # A deterministic test boundary; real deployments synchronize the clock online.
-t1fx.api.online_time = lambda: {
-    "utc_now": datetime.now(UTC).isoformat(),
-    "source": "test://online-clock",
-    "stale": False,
-}
-t1fx.workflow.online_time = t1fx.api.online_time
+def _frozen_clock():
+    return {
+        "utc_now": datetime.now(UTC).isoformat(),
+        "source": "test://online-clock",
+        "stale": False,
+    }
+
+
+t1fx.online_clock.online_time = _frozen_clock
+t1fx.api.online_time = _frozen_clock
+t1fx.workflow.online_time = _frozen_clock
+t1fx.fx_rates.online_time = _frozen_clock
+
+
+def _frozen_utc():
+    return datetime.now(UTC)
+
+
+t1fx.fixtures.current_utc = _frozen_utc
 
 with tempfile.TemporaryDirectory(prefix="t1fx-browser-") as directory:
     root = Path(directory)
@@ -63,6 +80,7 @@ with tempfile.TemporaryDirectory(prefix="t1fx-browser-") as directory:
 
     t1fx.generation.reference_snapshot = frozen
     t1fx.pipeline.fetch_rates = frozen
+    t1fx.fx_rates.fetch_rates = frozen
     JobStore(root)
     stop = threading.Event()
 

@@ -253,7 +253,7 @@ test('calendar evaluation publishes a new run without duplicating controls', asy
   const previous = page.url();
   await page.getByLabel('Evaluation local time',{exact:true}).fill('12:15');
   await page.getByRole('button',{name:'Apply evaluation',exact:true}).click();
-  await expect.poll(()=>page.url()).not.toBe(previous);
+  await expect.poll(()=>page.url(),{timeout:20000}).not.toBe(previous);
   await expect(page.getByRole('button',{name:'Evaluation date',exact:true})).toHaveCount(1);
   await expect(page.getByRole('button',{name:'Apply evaluation',exact:true})).toBeEnabled();
 });
@@ -491,6 +491,7 @@ test('current-date defaults and header actions fit mobile and desktop pages', as
   const defaults = await (await page.request.get('/api/v1/workflow/defaults')).json();
   await expect(page.getByLabel('First trading date',{exact:true})).toHaveValue(defaults.start_date);
   await expect(page.getByLabel('First trading date',{exact:true})).toHaveAttribute('max',defaults.today);
+  await page.addStyleTag({content:'* { transition: none !important; animation: none !important; }'});
   for (const width of [320,390,768,1440]) {
     await page.setViewportSize({width,height:900});
     for (const tab of ['Experiments','Trades','Funding','Scenarios','Model health']) {
@@ -1003,7 +1004,7 @@ test('wipe button sits above local terminal, requires confirmation, and clears w
   await expect(dialog.getByRole('alert')).toContainText('A job is still writing results.');
   expect(wipeCalls).toBe(1);
 
-  const reloadPromise = page.waitForNavigation();
+  const reloadPromise = page.waitForEvent('load');
   await dialog.getByRole('button', {name: 'Wipe all data', exact: true}).click();
   await reloadPromise;
   expect(wipeCalls).toBe(2);

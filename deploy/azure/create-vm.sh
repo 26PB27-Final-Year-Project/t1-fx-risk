@@ -4,13 +4,11 @@
 set -euo pipefail
 
 RESOURCE_GROUP="${RESOURCE_GROUP:-t1fx-rg}"
-LOCATION="${LOCATION:-eastus}"
+LOCATION="${LOCATION:-indiasouthcentral}"
 VM_NAME="${VM_NAME:-t1fx-vm}"
 ADMIN_USER="${ADMIN_USER:-azureuser}"
 VM_SIZE="${VM_SIZE:-Standard_B2ms}"
 OS_DISK_GB="${OS_DISK_GB:-32}"
-SHUTDOWN_TIME="${SHUTDOWN_TIME:-2300}"
-SHUTDOWN_TZ="${SHUTDOWN_TZ:-India Standard Time}"
 SSH_KEY_PATH="${SSH_KEY_PATH:-$HOME/.ssh/id_rsa.pub}"
 
 if ! command -v az >/dev/null 2>&1; then
@@ -49,12 +47,13 @@ fi
 echo "Opening ports 80 and 443..."
 az vm open-port --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --port 80,443 --priority 100 --output table
 
-echo "Configuring auto-shutdown at $SHUTDOWN_TIME ($SHUTDOWN_TZ)..."
-az vm auto-shutdown \
+echo "Granting the VM a managed identity to deallocate itself on schedule..."
+VM_ID="$(az vm show --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --query id -o tsv)"
+az vm identity assign \
   --resource-group "$RESOURCE_GROUP" \
   --name "$VM_NAME" \
-  --time "$SHUTDOWN_TIME" \
-  --timezone "$SHUTDOWN_TZ" \
+  --role "Virtual Machine Contributor" \
+  --scope "$VM_ID" \
   --output table
 
 PUBLIC_IP="$(az vm show -d --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --query publicIps -o tsv)"
@@ -72,7 +71,7 @@ Next steps on the VM:
   cd t1-fx-risk
   DOMAIN=$PUBLIC_IP.sslip.io sudo -E bash deploy/azure/setup-vm.sh
 
-Auto-shutdown is set for $SHUTDOWN_TIME $SHUTDOWN_TZ. Start it again with:
+Auto-shutdown (23:00 IST) is installed on the VM by setup-vm.sh using the managed identity. Start it again with:
   az vm start --resource-group $RESOURCE_GROUP --name $VM_NAME
 Stop billing compute immediately with:
   az vm deallocate --resource-group $RESOURCE_GROUP --name $VM_NAME

@@ -113,6 +113,56 @@ if [ ! -f "$DATA_DIR/demo-summary.json" ]; then
   docker exec t1fx /app/.venv/bin/python -m t1fx.cli --artifacts /app/artifacts bootstrap || true
 fi
 
+if [ "${ENABLE_AUTO_SHUTDOWN:-1}" = "1" ]; then
+  echo "Installing nightly auto-shutdown timer (23:00 Asia/Kolkata)..."
+  cat > /usr/local/bin/t1fx-autoshutdown.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+RESOURCE_ID="$(curl -fsS -H Metadata:true --noproxy "*" "http://169.254.169.254/metadata/instance/compute/resourceId?api-version=2021-02-01&format=text")"
+TOKEN_JSON="$(curl -fsS -H Metadata:true --noproxy "*" "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fmanagement.azure.com%2F")"
+TOKEN="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' <<<"$TOKEN_JSON")"
+
+if [ "${DRY_RUN:-0}" = "1" ]; then
+  echo "Would deallocate: $RESOURCE_ID"
+  exit 0
+fi
+
+curl -fsS -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Length: 0" \
+  "https://management.azure.com${RESOURCE_ID}/deallocate?api-version=2024-07-01"
+EOF
+  chmod 755 /usr/local/bin/t1fx-autoshutdown.sh
+
+  cat > /etc/systemd/system/t1fx-autoshutdown.service <<'EOF'
+[Unit]
+Description=Deallocate t1fx Azure VM to stop compute billing
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/t1fx-autoshutdown.sh
+EOF
+
+  cat > /etc/systemd/system/t1fx-autoshutdown.timer <<'EOF'
+[Unit]
+Description=Nightly deallocate t1fx Azure VM at 23:00 IST
+
+[Timer]
+OnCalendar=*-*-* 23:00:00 Asia/Kolkata
+Persistent=true
+Unit=t1fx-autoshutdown.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl daemon-reload
+  systemctl enable --now t1fx-autoshutdown.timer
+fi
+
 echo
 echo "Done. Open: https://$DOMAIN/"
 echo "Check: curl -fsS http://127.0.0.1:8000/health/live"
